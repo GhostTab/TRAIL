@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Trail",
+    "slug": "trail",
+    "scheme": "trailarchive",
+    "version": "1.0.0",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "app.trailarchive.mobile"
+    },
+    "android": {
+      "package": "app.trailarchive.mobile",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Center the map or find places near you on request."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose photos to keep with your memories.",
+          "microphonePermission": false,
+          "cameraPermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "backgroundColor": "#2162CE"
+        }
+      ]
+    ],
+    "icon": "./assets/mascot.png"
+  }
+}

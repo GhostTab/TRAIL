@@ -1,0 +1,65 @@
+Trail — Codex build specification
+Mission
+Act as a senior product designer, mobile engineer and product manager. Build Trail from zero as a production-minded, offline-first Android/iOS application. Do not reuse the previous Trail project. Inspect the workspace before scaffolding; never overwrite unrelated files. Implement working features, not merely mockups or a plan. Work in milestones, run checks after each, and document blockers honestly.
+
+Brand: Trail — Your life, explored.
+Promise: Everywhere you've been. Everything you've experienced.
+Trail is a private personal experience archive for anyone, regardless of how often they go out. It preserves meaningful visits, concerts, meals, trips and ordinary occasions. It is not a travel planner, daily journal, competitive checklist or social network. A place is a real-world entity; an experience is a particular occasion, optionally linked to a place. Multiple visits to one place must remain separate memories.
+Design direction
+Create a distinctive modern, premium, soft-glass interface, not a vintage scrapbook or generic dashboard. Use airy off-white and cool neutral surfaces, restrained blue/teal accents, adaptive dark mode, subtle gradients, fine translucent borders, soft shadows and immersive personal photography. Use frosted glass for floating navigation, map controls, sheets and photo overlays; keep text on sufficiently opaque surfaces. Use consistent typography (Inter or system), spacing, corner radii, accessible contrast and 44pt/48dp touch targets. Avoid excessive pills, oversized headings, nested cards, emojis as navigation icons and excessive blur. Use Lucide icons, Reanimated transitions, gentle haptics, reduced-motion support, safe areas and keyboard-aware layouts. Test Android blur performance; provide opaque fallbacks. Support photo-free entries with intentional category artwork or gradients. Use original, restrained visual design, not a clone of another app.
+Stack and constraints
+- Latest stable mutually compatible Expo SDK, React Native, TypeScript strict mode, Expo Router, new architecture as required by native dependencies. Verify current documentation and pin compatible versions; use npx expo install where appropriate.
+- Expo SQLite with versioned migrations, foreign keys and transactions; Expo FileSystem and ImagePicker for durable local attachments; Expo Image for display; Expo Location for foreground GPS; Expo Blur, Reanimated and Haptics for polish.
+- MapLibre React Native for native map rendering; OpenFreeMap for vector styles; Geoapify for autocomplete, reverse geocoding and nearby POIs. No Google billing dependency. Native development build with expo-dev-client, not Expo Go. On Windows prioritize Android via Android Studio and npx expo run:android; iOS native testing requires macOS or an appropriate remote build environment.
+- No mandatory account, Supabase, paid AI, subscription or backend for MVP. No continuous background location tracking. No fabricated production data. Demo fixtures must be explicitly isolated and labeled.
+Mapping and real place search
+Read current provider docs before implementation:
+- https://openfreemap.org/ — free public map tiles, no API key, commercial use permitted, no SLA.
+- https://openfreemap.org/quick_start/ — verify current style URLs (e.g. https://tiles.openfreemap.org/styles/liberty).
+- https://maplibre.org/maplibre-react-native/ — use API matching installed version.
+- https://www.geoapify.com/ — free tier currently 3,000 shared credits/day; verify limits and terms before release.
+- https://apidocs.geoapify.com/ — autocomplete, places and reverse geocoding endpoints.
+- https://operations.osmfoundation.org/policies/nominatim/ — do not use public Nominatim for autocomplete.
+Create independent MapProvider and PlaceSearchProvider abstractions. Configure styles and provider URLs centrally. Implement live autocomplete with 350–500ms debounce, minimum 3 characters, cancellation, stale-response protection, deduplication and quota-aware throttling. Show name, category, city/address and distance when available. Bias results near current location only with permission; allow worldwide search. Selecting a result moves the map camera and shows a pin. Nearby places and reverse geocoding use explicit user actions, not repeated calls on every map movement. Let users adjust pins or enter custom places when coverage is poor. Store permitted stable identifiers and coordinates, user-confirmed labels and personal notes; verify provider retention and attribution terms before persisting external data. Preserve required attribution on maps and search results. Do not scrape Google Maps or use public OSM tile servers as an unrestricted fallback.
+
+Use .env.example with EXPO_PUBLIC_GEOAPIFY_API_KEY= for local development. Explain that public Expo variables are extractable; never claim they are secrets. For public distribution recommend a quota-limited server proxy with server-side key, abuse controls and monitoring; do not deploy paid infrastructure without approval. Map tiles need no Geoapify key. Missing key, network loss, denied GPS, empty results, quota exhaustion and provider outage must have clear states and custom-pin/manual-entry fallback. Never substitute fake results. Personal archive works offline; live search and uncached basemap require connectivity. No bulk offline tile downloads in MVP. Test search coverage in Tacloban, Cebu and Manila as well as international locations when credentials are available.
+Onboarding
+Keep onboarding brief, guided and optional, with one question per screen, progress indicators, back/skip and persistent completion state. No mandatory registration.
+1. Welcome: “Your life, explored.” Explain the value in one sentence.
+2. Optional name: “What should we call you?”
+3. “What have you experienced?” Select places, restaurants, cafés, concerts, landmarks, travel, museums, sports, festivals, adventures or other. This personalizes collections, never restricts future entries.
+4. “Where have you been?” Search real places, select a map pin or choose an experience without a location. Ask GPS permission only when the user requests nearby/current location.
+5. “When was it?” Today, yesterday, exact date, month/year, year only or unknown. Optional photo and note.
+6. Save the first memory and transition naturally into the populated home screen. Skipping onboarding must lead to a useful empty state with a clear Add action. Do not force a memory or invent a date.
+Navigation and screens
+Use floating glass tab bar: Home, Map, central Add action, Archive, You. Preserve tab state and hide navigation where needed for focused forms.
+Home
+Personal greeting (if name provided), recent memories, collections with cover imagery, personal map preview and a gentle rediscovery section when enough data exists. Avoid guilt, streaks and empty statistics. Useful empty states. No fake content.
+Map
+Full interactive map with clustered markers at scale, category filters, recenter and fit-to-all. Marker tap opens a glass preview sheet; selecting a place opens its visit history. Show distinct places separately from number of experiences. Do not connect unrelated visits with fabricated travel routes. Support light/dark styles and accessible list alternative.
+Add experience
+Quick capture: select real place or custom experience, choose date, save; edit later. Full flow: category, place/event, date, optional title, photos, notes, rating, companions, category-specific details. Event name is separate from venue. Optional fields must remain optional. Support historical entries, repeat visits, no-location memories, custom collections, drafts and cancellation confirmation. Do not require network to save local entries.
+Archive
+Collections, chronological timeline, grid/list switch, search across title/place/notes, date/category filters and sorting. Collection creation, rename, cover selection and deletion with clear consequences; deleting a collection must not silently delete memories. Search and filters work offline.
+Experience detail
+Immersive hero photo or category fallback, title, date, location, optional notes and category details, photo gallery, visit history, edit/delete/share. Show map preview if coordinates exist. Allow photo reorder and removal. Provide an exportable modern keepsake: concert ticket, dining card, landmark postcard or general memory card, all within the same modern design system. Share only after user action; offer hiding sensitive location and companion details.
+You
+Personal statistics (distinct places, experiences, collections, cities only when known), settings, appearance, permissions, backup/export/import, privacy and about/attribution. No public profile by default.
+Category details
+Concert: artist, event/tour, venue, optional setlist/ticket photo. Dining: restaurant, dishes, occasion, optional rating. Café: drinks, atmosphere. Landmark/place: location and story. Travel: destination and date range. Museum: exhibition. Sports: teams/event. Festival/adventure/custom: title and optional relevant details. Do not invent event metadata from place APIs. Support custom categories and repeat visits.
+Data model
+Design normalized SQLite tables: profile/settings, collections, places, experiences, experience_collections, attachments, optional category details (validated JSON or normalized tables), drafts if needed. UUIDs; nullable place FK; date precision and optional end date; created/updated timestamps; provider identifier/source; validated latitude/longitude; stable attachment paths. Index experience date, place FK, collection membership and searchable fields. Separate place identity from visit identity. Preserve user-confirmed data when provider data changes. Store images in durable app storage rather than temporary picker URIs; handle missing files, orphan cleanup, interrupted writes and deletion safely. Never silently destroy user data in migrations.
+Privacy and portability
+Local-first, no account or analytics required. Explicit permissions and clear purpose strings. No background tracking. Avoid logging precise locations, notes or photo metadata. Backup includes versioned manifest, experiences, collections and attachments; provide import validation, duplicate handling and a documented restore flow. Test round-trip restoration. Exports should be user-initiated and clearly labeled as containing personal data. Do not promise encryption unless implemented and tested.
+Differentiation and roadmap
+MVP: real place search, guided onboarding, repeat visits, quick capture, archive, personal map, local photos, keepsakes and backup. Prioritize a complete vertical slice before expanding. V1 after validation: user-confirmed historical photo reconstruction using available timestamps/location metadata, annual recap, rediscovery and first experiences. V2: optional cloud sync and consensual shared memories. No public feed, likes, follower counts, streaks, travel pressure or paywalls in MVP. Marketing should emphasize remembering experiences, not frequency of outings: “Your life, explored.” Validate differentiation against Swarm, Polarsteps, Day One and specialist apps rather than claiming Trail is unprecedented.
+Implementation order and acceptance
+1. Inspect workspace, scaffold, document compatible dependencies and design tokens; create migrations and repository layer.
+2. Implement onboarding and a complete local create/edit/delete experience flow with durable photos.
+3. Integrate real maps and place search, permission handling and offline fallback.
+4. Implement archive, collections, map markers and repeat-visit history.
+5. Add keepsakes, backup/import, settings and accessibility/performance polish.
+6. Run lint, TypeScript, unit/integration tests and Android build; run native device checks when possible. Document iOS checks separately. Do not report tests as passed unless executed.
+Acceptance tests: fresh install onboarding and skip; restart persistence; two visits to one place; no-location and approximate-date memories; real autocomplete with valid key; no key/offline/denied permission fallback; stale search response cancellation; marker selection and filtering; photo persistence; edit/delete; export/import round trip; dark mode, reduced motion, keyboard and small-screen behavior. Check actual device glass rendering and map gestures. Include tests for migrations and provider adapters with mocked network responses, plus separate live smoke tests when key is supplied.
+
+Deliver working source, README with exact setup/run commands, .env.example, migration and test instructions, provider attribution and known limitations. Do not stop at a plan; implement sequentially. If credentials or native toolchain are missing, complete all unblocked work and clearly identify the remaining live verification steps. Do not spend money or publish the app without explicit approval.

@@ -1,0 +1,9 @@
+.tools/
+.env
+node_modules/
+.expo/
+android/
+ios/
+dist/
+*.log
+src/leaflet.generated.json
