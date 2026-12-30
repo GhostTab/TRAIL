@@ -1,47 +1,32 @@
-import { dailyHighlight, localDay } from "../src/trailStops";
-import { TrailHighlight } from "../src/TrailHighlight";
-import { homePlaces } from "../src/homePlaces";
+import { journeySchema } from "../src/journey";
+import { localDay } from "../src/trailStops";
+import Home from "../src/Home";
 import * as SplashScreen from "expo-splash-screen";
 import Onboarding from "../src/Onboarding";
-import { Arrival } from "../src/JourneyLine";
+
 import React, { useEffect, useMemo, useState } from "react";
-import {
-  Text,
-  ScrollView,
-  View,
-  useColorScheme,
-  BackHandler,
-  AppState,
-} from "react-native";
+import { LibraryBackEdge } from "../src/LibraryBackEdge";
+import { View, useColorScheme, BackHandler, AppState } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { DetailMap } from "../src/DetailMap";
 import { MemoryScreen } from "../src/MemoryScreen";
 import { useSQLiteContext } from "expo-sqlite";
 import {
-  MapPin,
-  Bookmark,
+  Pencil,
   Trash2,
   FolderPlus,
   Image as Picture,
-  ChevronRight,
 } from "lucide-react-native";
-import { MembershipSheet, Library, Albums, all } from "../src/Library";
+import { createLibrarySession, detailHistory } from "../src/libraryHistory";
+import { Profile } from "../src/Profile";
+import { Library } from "../src/MemoryLibrary";
+import { MembershipSheet, all } from "../src/Library";
 import { Discover } from "../src/Discover";
-import {
-  Action,
-  Header,
-  IconButton,
-  Sheet,
-  Feedback,
-  feedback,
-  toast,
-  Card,
-  Empty,
-} from "../src/kit";
+import { Action, Sheet, Feedback, feedback, toast } from "../src/kit";
 import { Dock } from "../src/Dock";
 import Editor, { blank, type Draft } from "../src/Editor";
 
-import { Atlas, PlaceSearch } from "../src/maps";
-import { Page, Theme, dark, light, B, T } from "../src/ui";
+import { Theme, dark, light } from "../src/ui";
 import {
   shouldShowWelcome,
   snapshot,
@@ -49,11 +34,14 @@ import {
   type Memory,
   type Point,
 } from "../src/store";
-import { Settings, cleanup } from "../src/portable";
+import { cleanup } from "../src/portable";
 export default function Trail() {
-  const [arrived, arrive] = useState(false);
+  const [fresh, markSaved] = useState<string>();
+  const [homeStarted, startHome] = useState(false);
   const [organizing, organize] = useState<Memory>();
-  const [homeCategory, browse] = useState("");
+
+  const [detailMap, showDetailMap] = useState<{ point?: Point }>();
+  const [favoriteRevision, syncFavorites] = useState(0);
   const [found, find] = useState<Point>();
   const db = useSQLiteContext(),
     repo = useMemo(() => repository(db), [db]);
@@ -61,20 +49,41 @@ export default function Trail() {
       snapshot(repo),
     ),
     { places, collections, memories } = data;
-  const [firstVisit] = useState(() => shouldShowWelcome(repo));
+  const [firstVisit] = useState(() => {
+    if (shouldShowWelcome(repo)) return true;
+    if (repo.get("done") || !savedJourney) return false;
+    try {
+      return journeySchema.safeParse(JSON.parse(savedJourney)).success;
+    } catch {
+      return false;
+    }
+  });
   React.useLayoutEffect(() => {
     if (!repo.get("welcomeSeen")) repo.set("welcomeSeen", "1");
   }, [repo]);
-  const [trailId, setTrailId] = useState<string | null>(null);
   const [tab, go] = useState(0),
-    [detail, open] = useState(""),
+    [details, setDetails] = useState<string[]>([]),
     [draft, edit] = useState<Draft | undefined>(() =>
       firstVisit ? { m: blank(), onboarding: true } : undefined,
     );
   const [filters, apply] = useState(all),
     [actions, menu] = useState(false),
-    [grid, layout] = useState(true),
+    [librarySession] = useState(createLibrarySession),
     [old, sort] = useState(false);
+
+  const libraryBack = React.useRef<() => boolean>(null);
+  const detail = details[details.length - 1] || "";
+  const open = React.useCallback((id: string) => {
+    showDetailMap(undefined);
+    setDetails((ids) => detailHistory(ids, id));
+  }, []);
+  const backInMemories = React.useCallback(() => {
+    if (detail) {
+      open("");
+      return true;
+    }
+    return libraryBack.current?.() ?? false;
+  }, [detail, open]);
   const album = filters.album;
   const system = useColorScheme(),
     mode = repo.get("mode") || "System",
@@ -99,12 +108,9 @@ export default function Trail() {
   useEffect(() => {
     if (draft) return;
     const h = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (tab === 3 && backInMemories()) return true;
       if (detail) {
         open("");
-        return true;
-      }
-      if (tab === 1 && trailId !== null) {
-        setTrailId(null);
         return true;
       }
       if (tab) {
@@ -114,42 +120,38 @@ export default function Trail() {
       return false;
     });
     return () => h.remove();
-  }, [draft, detail, tab, trailId]);
-  function start(x?: Memory, location?: Point) {
+  }, [draft, detail, tab, open, backInMemories]);
+  function start(x?: Memory, location?: Point, seed?: Partial<Memory>) {
     const saved = repo.draft();
     if (saved) {
       feedback("Resume your draft?", "One draft is saved on this device.", [
         { text: "Cancel" },
-        { text: "Resume", onPress: () => edit(JSON.parse(saved)) },
         {
-          text: "Discard draft",
+          text: "Resume",
+          onPress: () => edit({ ...JSON.parse(saved), resumed: true }),
+        },
+        {
+          text: "Discard draft and start new",
           style: "destructive",
           onPress: () => {
             repo.clear();
-            start(x, location);
+            start(x, location, seed);
           },
         },
       ]);
       return;
     }
     edit({
-      m: x || { ...blank(), albums: a && tab === 3 ? [a.id] : [] },
+      m: x || {
+        ...blank(),
+        ...seed,
+        date: seed?.date || localDay(),
+        albums: a && tab === 3 ? [a.id] : [],
+      },
       p: x ? place(x) : location,
     });
   }
-  function pickAlbum(id: string) {
-    apply({ ...all, album: id });
-    go(3);
-  }
-  const albums = (
-    <Albums collections={collections} memories={memories} pick={pickAlbum} />
-  );
-  const card = (m: Memory) => (
-    <Card key={m.id} m={m} title={title(m)} on={() => open(m.id)} />
-  );
-  const validCategory = memories.some((x) => x.category === homeCategory)
-    ? homeCategory
-    : "";
+  const [hour, setHour] = useState(() => new Date().getHours());
   const [day, setDay] = useState(() => localDay());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -157,12 +159,14 @@ export default function Trail() {
       clearTimeout(timer);
       const now = new Date();
       setDay(localDay(now));
+      setHour(now.getHours());
       timer = setTimeout(
         sync,
         new Date(
           now.getFullYear(),
           now.getMonth(),
-          now.getDate() + 1,
+          now.getDate(),
+          now.getHours() + 1,
         ).getTime() -
           now.getTime() +
           100,
@@ -177,21 +181,6 @@ export default function Trail() {
       subscription.remove();
     };
   }, []);
-  const highlight = useMemo(
-    () =>
-      dailyHighlight(
-        memories,
-        places,
-        day,
-        repo.get("dailyPick"),
-        JSON.parse(repo.get("recentViews") || "{}"),
-      ),
-    [memories, places, day, repo],
-  );
-  useEffect(() => {
-    if (highlight)
-      repo.set("dailyPick", [day, highlight.id, highlight.label].join("|"));
-  }, [repo, day, highlight]);
   useEffect(() => {
     if (!detail) return;
     const views: Record<string, string> = JSON.parse(
@@ -204,64 +193,119 @@ export default function Trail() {
         delete views[id];
     repo.set("recentViews", JSON.stringify(views));
   }, [repo, detail]);
-  const latest = memories
-    .filter((x) => !validCategory || x.category === validCategory)
-    .sort((l, r) => r.created - l.created);
-  const rows = homePlaces(places, latest, validCategory);
-  const pins = rows.filter((r) => r.place.lat !== null && r.place.lon !== null);
-  const showPlace = (x?: Point) => {
-    find(x);
-    go(1);
-  };
-  const greeting = (
-    <>
-      {arrived && <Arrival />}
-      {!!name && (
-        <T muted size={15}>
-          Hello, {name}
-        </T>
-      )}
-      <Text
-        style={{
-          fontSize: 24,
-          lineHeight: 31,
-          fontWeight: "700",
-          letterSpacing: -0.7,
-          color: t.ink,
-        }}
-      >
-        Your life,{" "}
-        <Text style={{ color: t.dark ? t.ink : "#2163C9" }}>explored.</Text>
-      </Text>
-    </>
-  );
+  const homeActive = !draft && !m && tab === 0;
+  function finishEditing() {
+    const next = snapshot(repo);
+    if (
+      draft &&
+      next.archive.memories.some((v) => v.id === draft.m.id) &&
+      !memories.some((v) => v.id === draft.m.id)
+    )
+      markSaved(draft.m.id);
+    edit(undefined);
+    update(next);
+    if (tab === 3) {
+      setDetails((ids) =>
+        ids.filter((id) => next.archive.memories.some((m) => m.id === id)),
+      );
+    }
+  }
   return (
     <Theme.Provider value={t}>
       <StatusBar style={t.dark ? "light" : "dark"} />
+      {(!firstVisit || homeStarted || homeActive) && (
+        <View
+          pointerEvents={homeActive ? "auto" : "none"}
+          accessibilityElementsHidden={!homeActive}
+          importantForAccessibility={
+            homeActive ? "auto" : "no-hide-descendants"
+          }
+          style={{
+            position: "absolute",
+            inset: 0,
+            opacity: homeActive ? 1 : 0,
+          }}
+        >
+          <Home
+            active={homeActive}
+            repo={repo}
+            memories={memories}
+            places={places}
+            name={name}
+            day={day}
+            hour={hour}
+            fresh={fresh}
+            draft={!!savedDraft}
+            open={open}
+            add={(category = "Place", date = "") =>
+              start(undefined, undefined, { category, date })
+            }
+          />
+        </View>
+      )}
+
+      {tab === 1 && (
+        <View
+          pointerEvents={m || draft ? "none" : "auto"}
+          accessibilityElementsHidden={!!m || !!draft}
+          importantForAccessibility={
+            m || draft ? "no-hide-descendants" : "auto"
+          }
+          style={{
+            position: "absolute",
+            inset: 0,
+            opacity: m || draft ? 0 : 1,
+          }}
+        >
+          <Discover
+            hidden={!!m || !!draft}
+            {...{ repo, data, refresh, found, find, open, title }}
+            add={(p) => start(undefined, p)}
+          />
+        </View>
+      )}
+      {tab === 3 && !draft && (
+        <View
+          pointerEvents={m ? "none" : "auto"}
+          accessibilityElementsHidden={!!m}
+          importantForAccessibility={m ? "no-hide-descendants" : "auto"}
+          style={{ position: "absolute", inset: 0, opacity: m ? 0 : 1 }}
+        >
+          <Library
+            key={favoriteRevision}
+            detailVisible={!!m}
+            session={librarySession}
+            backRef={libraryBack}
+            editMemory={(memory) => start(memory)}
+            {...{
+              repo,
+              data,
+              refresh,
+              open,
+              title,
+              old,
+              sort,
+              filters,
+              apply,
+            }}
+            add={(date) =>
+              start(undefined, undefined, date ? { date } : undefined)
+            }
+          />
+        </View>
+      )}
       {draft ? (
         draft.replay || draft.onboarding ? (
           <Onboarding
             repo={repo}
             start={draft}
             exit={() => {
-              edit(undefined);
-              refresh();
-              open("");
-              go(0);
-              arrive(true);
+              startHome(true);
+              finishEditing();
             }}
           />
         ) : (
-          <Editor
-            repo={repo}
-            start={draft}
-            exit={() => {
-              edit(undefined);
-              refresh();
-              open("");
-              go(0);
-            }}
-          />
+          <Editor repo={repo} start={draft} exit={finishEditing} />
         )
       ) : m ? (
         <>
@@ -269,12 +313,17 @@ export default function Trail() {
             key={m.id}
             m={m}
             p={p}
-            title={title(m)}
+            repo={repo}
+            collections={collections}
+            onMap={(point) => showDetailMap({ point })}
+            onFavorite={() => {
+              if (tab === 3) syncFavorites((n) => n + 1);
+              refresh();
+            }}
             history={memories.filter(
               (v) => p && v.place === p.id && v.id !== m.id,
             )}
             open={open}
-            edit={() => start(m)}
             more={() => menu(true)}
             visit={() => start(undefined, p)}
             bookmark={(x) => {
@@ -282,8 +331,28 @@ export default function Trail() {
               refresh();
             }}
           />
+          {detailMap && (
+            <DetailMap
+              {...{ data, repo, refresh, title, open }}
+              point={detailMap.point}
+              find={(point) => showDetailMap({ point })}
+              close={() => showDetailMap(undefined)}
+              add={(point) => {
+                showDetailMap(undefined);
+                start(undefined, point);
+              }}
+            />
+          )}
           {actions && (
-            <Sheet title="Memory actions" close={() => menu(false)}>
+            <Sheet title="Memory actions" close={() => menu(false)} flushBottom>
+              <Action
+                icon={Pencil}
+                label="Edit memory"
+                on={() => {
+                  menu(false);
+                  start(m);
+                }}
+              />
               <Action
                 icon={FolderPlus}
                 label="Manage collections"
@@ -337,209 +406,38 @@ export default function Trail() {
         </>
       ) : (
         <>
-          {tab === 1 ? (
-            <Discover
-              trailId={trailId}
-              setTrailId={setTrailId}
-              {...{ repo, data, refresh, found, find, open, title }}
-              add={(p) => start(undefined, p)}
+          {tab === 4 ? (
+            <Profile
+              data={data}
+              repo={repo}
+              name={name}
+              mode={mode}
+              refresh={refresh}
+              open={open}
+              add={() => start()}
+              replay={() => edit({ m: blank(), replay: true })}
             />
-          ) : (
-            <Page
-              key={tab}
-              sky={
-                tab === 0 && highlight ? (
-                  <TrailHighlight
-                    {...highlight}
-                    onPress={() => {
-                      find(undefined);
-                      setTrailId(highlight.id);
-                      go(1);
-                    }}
-                  >
-                    <View
-                      style={{ gap: 5, paddingHorizontal: 18, paddingTop: 18 }}
-                    >
-                      {greeting}
-                    </View>
-                  </TrailHighlight>
-                ) : undefined
-              }
-            >
-              {tab === 0 && (
-                <>
-                  {!highlight && <View style={{ gap: 5 }}>{greeting}</View>}
-                  <PlaceSearch
-                    places={places}
-                    pin={(x) => {
-                      if (x) {
-                        find(x);
-
-                        go(1);
-                      }
-                    }}
-                  />
-                  {!!memories.length && (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      style={{ marginVertical: -6 }}
-                      contentContainerStyle={{ gap: 6 }}
-                    >
-                      {["", ...new Set(memories.map((v) => v.category))].map(
-                        (c) => (
-                          <B
-                            key={c}
-                            compact
-                            active={validCategory === c}
-                            on={() => browse(c)}
-                          >
-                            {c || "All"}
-                          </B>
-                        ),
-                      )}
-                    </ScrollView>
-                  )}
-                  {!latest.length ? (
-                    <Empty
-                      title="What would you like to remember?"
-                      detail="Start with a photo, a place or a few words."
-                    >
-                      <B active on={() => start()}>
-                        {savedDraft ? "Resume draft" : "Add a memory"}
-                      </B>
-                    </Empty>
-                  ) : (
-                    <>
-                      <Header title="Recent">
-                        <IconButton
-                          icon={ChevronRight}
-                          label="Open archive"
-                          on={() => {
-                            apply({ ...all, cat: validCategory });
-                            go(3);
-                          }}
-                        />
-                      </Header>
-                      {card(latest[0])}
-                      {latest.slice(1, 3).map((m) => (
-                        <Card
-                          key={m.id}
-                          list
-                          m={m}
-                          title={title(m)}
-                          on={() => open(m.id)}
-                        />
-                      ))}
-                      {!!savedDraft && <B on={() => start()}>Resume draft</B>}
-                    </>
-                  )}
-                  {!!collections.length && (
-                    <>
-                      <T size={21}>Collections</T>
-                      {albums}
-                    </>
-                  )}
-                  {!!rows.length && (
-                    <View style={{ gap: 8 }}>
-                      <Header title="Your places">
-                        <IconButton
-                          icon={ChevronRight}
-                          label="Open full map"
-                          on={() => showPlace()}
-                        />
-                      </Header>
-                      {!!pins.length && (
-                        <Atlas
-                          preview
-                          key={
-                            validCategory +
-                            pins.map((r) => r.place.id).join(",")
-                          }
-                          memories={latest}
-                          points={pins.map((r) => r.place)}
-                          visits={Object.fromEntries(
-                            pins.map((r) => [r.place.id, r.category]),
-                          )}
-                          select={showPlace}
-                          drop={() => showPlace()}
-                        />
-                      )}
-                      <View>
-                        {rows.slice(0, 3).map(({ place: x, count }) => (
-                          <Action
-                            key={x.id}
-                            icon={count ? MapPin : Bookmark}
-                            label={x.name}
-                            detail={[
-                              x.city,
-                              count
-                                ? count + (count === 1 ? " visit" : " visits")
-                                : "Saved",
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                            on={() => showPlace(x)}
-                          />
-                        ))}
-                      </View>
-                    </View>
-                  )}
-                  {latest.length > 3 && (
-                    <>
-                      <T size={21}>A little further back</T>
-                      {card(latest[latest.length - 1])}
-                    </>
-                  )}
-                </>
-              )}
-              {tab === 3 && (
-                <Library
-                  organize={organize}
-                  {...{
-                    repo,
-                    data,
-                    refresh,
-                    open,
-                    title,
-                    grid,
-                    layout,
-                    old,
-                    sort,
-                    filters,
-                    apply,
-                  }}
-                  add={() => start()}
-                />
-              )}
-              {tab === 4 && (
-                <>
-                  <T size={26}>{name || "You"}</T>
-                  <View style={{ gap: 5 }}>
-                    <T muted>
-                      {memories.length} experiences · {places.length} places
-                    </T>
-                    <T>
-                      {collections.length} collections ·{" "}
-                      {new Set(places.map((x) => x.city).filter(Boolean)).size}{" "}
-                      known cities
-                    </T>
-                  </View>
-                  <Settings
-                    replay={() => edit({ m: blank(), replay: true })}
-                    {...{ repo, refresh, mode }}
-                  />
-                </>
-              )}
-            </Page>
-          )}
+          ) : null}
           <Dock
-            hidden={tab === 1 && trailId !== null}
             tab={tab}
-            on={(i) => (i === 2 ? start() : go(i))}
+            on={(i) => {
+              if (i !== 2) return go(i);
+              if (tab !== 1) return start();
+              start(undefined, found);
+            }}
           />
         </>
       )}
+
+      {tab !== 3 && !draft && !!m && !detailMap && (
+        <LibraryBackEdge back={backInMemories} />
+      )}
+      {tab === 3 &&
+        !detailMap &&
+        !draft &&
+        (!!detail || librarySession.nested || !!filters.album) && (
+          <LibraryBackEdge back={backInMemories} />
+        )}
       {organizing && (
         <MembershipSheet
           memory={organizing}

@@ -1,7 +1,6 @@
 import { feedback, toast, Segments, Action, Sheet } from "./kit";
 import {
   PlayCircle,
-  UserRound,
   Compass,
   Download,
   Upload,
@@ -16,7 +15,7 @@ import * as Sharing from "expo-sharing";
 import * as Documents from "expo-document-picker";
 import { captureRef, releaseCapture } from "react-native-view-shot";
 import { Manifest, type Memory, type Point, type repository } from "./store";
-import { Hero, B, T, Row, Field, photo, Glass } from "./ui";
+import { Hero, B, T, Row, photo, Glass } from "./ui";
 import { Credit } from "./maps";
 const MascotPreview = __DEV__
   ? React.lazy(() => import("./MascotPreview"))
@@ -119,7 +118,7 @@ export function Settings({
   mode: string;
 }) {
   const [sheet, show] = useState("");
-  const [name, set] = useState(repo.get("name"));
+
   return (
     <>
       <Segments
@@ -131,14 +130,6 @@ export function Settings({
         }}
       />
       <View>
-        <Action
-          icon={UserRound}
-          label="Edit name"
-          on={() => {
-            set(repo.get("name"));
-            show("Name");
-          }}
-        />
         <Action
           icon={PlayCircle}
           label="Preview splash screen"
@@ -204,37 +195,18 @@ export function Settings({
           }
         />
       </View>
-      {!!sheet && sheet !== "Splash" && sheet !== "Mascot" && (
+      {sheet === "Privacy" && (
         <Sheet title={sheet} close={() => show("")}>
-          {sheet === "Name" ? (
-            <>
-              <Field label="Display name" value={name} set={set} />
-              <B
-                active
-                on={() => {
-                  repo.set("name", name.trim());
-                  refresh();
-                  show("");
-                  toast("Name updated");
-                }}
-              >
-                Save
-              </B>
-            </>
-          ) : (
-            <>
-              <T>
-                Memories stay on this device. GPS is optional. Geoapify receives
-                search terms and coordinates for place lookups. The map requests
-                tiles for the visible area.
-              </T>
-              <Action
-                icon={Settings2}
-                label="Device permissions"
-                on={() => Linking.openSettings()}
-              />
-            </>
-          )}
+          <T>
+            Memories stay on this device. GPS is optional. Geoapify receives
+            search terms and coordinates for place lookups. The map requests
+            tiles for the visible area.
+          </T>
+          <Action
+            icon={Settings2}
+            label="Device permissions"
+            on={() => Linking.openSettings()}
+          />
         </Sheet>
       )}
       <T size={20}>Trail · Your life, explored.</T>

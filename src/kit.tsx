@@ -325,7 +325,8 @@ export function Sheet({
   title,
   close,
   children,
-}: { title: string; close: () => void } & Child) {
+  flushBottom = false,
+}: { title: string; close: () => void; flushBottom?: boolean } & Child) {
   const t = useT(),
     insets = useSafeAreaInsets(),
     ref = useRef<React.ComponentRef<typeof Text>>(null),
@@ -334,6 +335,8 @@ export function Sheet({
     <Modal
       animationType={reduced ? "none" : "fade"}
       transparent
+      statusBarTranslucent={flushBottom}
+      navigationBarTranslucent={flushBottom}
       visible
       onRequestClose={close}
       onShow={() => {
@@ -402,7 +405,9 @@ export function Sheet({
             contentContainerStyle={{
               padding: metrics.gutter,
               gap: metrics.gap,
-              paddingBottom: insets.bottom + 24,
+              paddingBottom: flushBottom
+                ? insets.bottom + 12
+                : insets.bottom + 24,
             }}
           >
             {children}

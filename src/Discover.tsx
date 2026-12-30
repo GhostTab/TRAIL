@@ -1,43 +1,65 @@
-import { trailStops } from "./trailStops";
-import { TrailPlayback } from "./TrailPlayback";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   View,
+  Keyboard,
+  BackHandler,
   Linking,
   Platform,
-  ScrollView,
-  KeyboardAvoidingView,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  StyleSheet,
 } from "react-native";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  useReducedMotion,
+} from "react-native-reanimated";
+import MapView, { Marker, type Region } from "react-native-maps";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   MapPin,
-  List,
   Bookmark,
   SlidersHorizontal,
   Navigation,
   Compass,
-  ChevronUp,
   X,
   Search,
+  LocateFixed,
+  Maximize2,
+  Layers,
+  Heart,
+  House,
+  Flag,
+  Images,
 } from "lucide-react-native";
-import type { Region } from "react-native-maps";
-import { Atlas, PlaceSearch, manual, resolvePoint, Credit } from "./maps";
+import { manual, resolvePoint, Credit } from "./maps";
 import { type Coord, type Request, geo, latest } from "./provider";
 import { B, Field, T, Row, useT } from "./ui";
-import {
-  Action,
-  Card,
-  IconButton,
-  Sheet,
-  Notice,
-  Toolbar,
-  Segments,
-  Material,
-  Empty,
-  toast,
-} from "./kit";
-import { all, filtered, FilterSheet } from "./Library";
+import { Action, IconButton, Sheet, Notice, SearchBar, toast } from "./kit";
+import { filtered } from "./Library";
+import { locate } from "./locate";
+import { TrailMascot } from "./TrailMascot";
+import { trailStops } from "./trailStops";
+import { Preview } from "./MapPreview";
+import { SavedPlaces } from "./SavedPlaces";
+import { readMarks, changeMark, type Status } from "./placeStatus";
+import { locations, visible, clusters, site, coord } from "./mapModel";
+import { GuidePin, MemoryPin, Thumbnail } from "./MemoryPins";
+import { MapSearch } from "./MapSearch";
+import { clear, Drawer, Greeting, Lens, surface } from "./MapControls";
+import { readable } from "./calendar";
 import type { repository, Memory, Point } from "./store";
+const noLikes = new Set<string>();
+const layerIcons = {
+  "Personal memories": Images,
+  Bookmarks: Bookmark,
+  Visited: MapPin,
+  Favorites: Heart,
+  Lived: House,
+  "Visited countries": Flag,
+};
+
 type Repo = ReturnType<typeof repository>;
 const choices: Record<string, string> = {
   Restaurants: "catering.restaurant",
@@ -48,8 +70,8 @@ const choices: Record<string, string> = {
   Hotels: "accommodation.hotel",
   Museums: "entertainment.museum",
 };
-function distance(a: Coord, p: Point) {
-  if (p.lat == null || p.lon == null) return "";
+function km(a: Coord, p: Point) {
+  if (p.lat == null || p.lon == null) return Infinity;
   const r = Math.PI / 180,
     d =
       12742 *
@@ -64,11 +86,15 @@ function distance(a: Coord, p: Point) {
           ),
         ),
       );
+  return d;
+}
+function distance(a: Coord, p: Point) {
+  const d = km(a, p);
+  if (!Number.isFinite(d)) return "";
   return d < 1 ? Math.round(d * 1000) + " m" : d.toFixed(1) + " km";
 }
 export function Discover({
-  trailId,
-  setTrailId,
+  hidden,
   repo,
   data,
   refresh,
@@ -78,8 +104,7 @@ export function Discover({
   open,
   title,
 }: {
-  trailId: string | null;
-  setTrailId: (id: string | null) => void;
+  hidden: boolean;
   repo: Repo;
   data: ReturnType<Repo["read"]>;
   refresh: () => void;
@@ -89,13 +114,20 @@ export function Discover({
   open: (id: string) => void;
   title: (v: Memory) => string;
 }) {
-  const { places, memories, collections } = data,
+  const { places, memories, collections, marks, likes } = useMemo(
+      () => ({
+        ...data,
+        marks: readMarks(repo),
+        likes: new Set<string>(JSON.parse(repo.get("library.likes") || "[]")),
+      }),
+      [data, repo],
+    ),
     t = useT(),
     safe = useSafeAreaInsets();
   const [sheet, show] = useState(""),
-    [filter, apply] = useState(all),
+    [filter, apply] = useState(clear),
     [region, area] = useState<Region>(),
-    [origin, locate] = useState<Coord>(),
+    [origin, setOrigin] = useState<Coord>(),
     [hits, set] = useState<Point[]>([]),
     [status, say] = useState(""),
     [client] = useState(() => latest(geo())),
@@ -103,34 +135,242 @@ export function Discover({
     [last, request] = useState<Request>(),
     [bad, warn] = useState("");
   useEffect(() => () => client.cancel(), [client]);
+
+  const { width, height } = useWindowDimensions(),
+    reduce = useReducedMotion(),
+    map = useRef<MapView>(null);
+
+  const [limit, more] = useState(32);
+  const [level, snap] = useState(found ? 1 : 0),
+    [ready, loaded] = useState(false),
+    [slow, delay] = useState(false),
+    [attempt, retry] = useState(0);
+  const [off, hide] = useState<string[]>(() =>
+    JSON.parse(repo.get("map.layers") || "[]"),
+  );
+  const [style, changeStyle] = useState<"standard" | "satellite" | "hybrid">(
+    () =>
+      repo.get("map.style") === "satellite"
+        ? "satellite"
+        : repo.get("map.style") === "hybrid"
+          ? "hybrid"
+          : "standard",
+  );
+  const [anchor, remember] = useState<Region>(),
+    [query, type] = useState(""),
+    [sort, order] = useState("Recent"),
+    [near, radius] = useState(0),
+    [highlight, highlightId] = useState("");
   const active = Object.values(filter).some(Boolean);
-  const matching = React.useMemo(
-    () => memories.filter((v) => v.place && filtered(v, filter)),
-    [memories, filter],
+  const distanceFromUser = React.useCallback(
+    (p: Point) => (origin ? km(origin, p) : Infinity),
+    [origin],
   );
-  const stops = React.useMemo(
-    () => trailStops(matching, places),
-    [matching, places],
+  const matching = useMemo(
+    () =>
+      memories.filter(
+        (m) =>
+          m.place &&
+          filtered(m, filter) &&
+          (!filter.favorites || likes.has(m.id)) &&
+          (!filter.from || m.date >= filter.from) &&
+          (!filter.to ||
+            (!!m.date && m.date.slice(0, filter.to.length) <= filter.to)),
+      ),
+    [memories, filter, likes],
   );
-  const dated = React.useMemo(
-    () => stops.filter((s) => s.memory.date),
-    [stops],
+  const stops = useMemo(() => trailStops(matching, places), [matching, places]);
+  const allPlaces = useMemo(
+    () => [
+      ...new Map(
+        [...Object.values(marks).map((m) => m.point), ...places].map((p) => [
+          p.id,
+          p,
+        ]),
+      ).values(),
+    ],
+    [marks, places],
   );
-  const trail = trailId !== null;
-  const visits = Object.fromEntries(
-    matching
-      .slice()
-      .reverse()
-      .map((v) => [v.place, v.category]),
+  const saved = useMemo(() => {
+    const visits = new Set(matching.map((m) => m.place)),
+      favorites = new Set(
+        matching.filter((m) => likes.has(m.id)).map((m) => m.place),
+      );
+    return allPlaces
+      .filter((p) => {
+        if (
+          (!off.includes("Personal memories") && visits.has(p.id)) ||
+          (!off.includes("Favorites") && favorites.has(p.id))
+        )
+          return true;
+        if (active) return false;
+        return (
+          (p.saved && !off.includes("Bookmarks")) ||
+          marks[p.id]?.flags.some(
+            (flag) => !off.includes(flag === "Favorite" ? "Favorites" : flag),
+          ) ||
+          (p.category === "country" &&
+            visits.has(p.id) &&
+            !off.includes("Visited countries"))
+        );
+      })
+      .map((p) =>
+        off.includes("Bookmarks") || off.includes("Visited countries")
+          ? {
+              ...p,
+              saved: off.includes("Bookmarks") ? (0 as const) : p.saved,
+              category:
+                off.includes("Visited countries") && p.category === "country"
+                  ? undefined
+                  : p.category,
+            }
+          : p,
+      );
+  }, [allPlaces, matching, marks, off, active, likes]);
+  const [address, resolveAddress] = useState("");
+  const selected = useMemo(
+    () =>
+      found &&
+      (allPlaces.find((p) => p.id === found.id) ??
+        (address ? { ...found, address } : found)),
+    [found, address, allPlaces],
   );
-  const saved = places.filter((p) => visits[p.id] || (!active && p.saved));
-  const selected = found && (places.find((x) => x.id === found.id) || found);
-  const previous = memories.filter((m) => m.place === selected?.id);
+  useEffect(() => {
+    if (hidden || (!sheet && !level && !selected)) return;
+    const handler = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (sheet) show("");
+      else if (level === 2) snap(1);
+      else {
+        client.cancel();
+        say("");
+        set([]);
+        find();
+        resolveAddress("");
+        snap(0);
+      }
+      return true;
+    });
+    return () => handler.remove();
+  }, [sheet, level, hidden, selected, client, find]);
+  const previous = useMemo(() => {
+    if (!selected) return [];
+    const ids = new Set(
+      places.filter((p) => site(p) === site(selected)).map((p) => p.id),
+    );
+    ids.add(selected.id);
+    return memories.filter((m) => m.place && ids.has(m.place));
+  }, [selected, memories, places]);
+  const sites = useMemo(
+    () =>
+      locations(
+        [...saved, ...(selected ? [] : hits)],
+        off.includes("Personal memories")
+          ? matching.filter(
+              (m) => !off.includes("Favorites") && likes.has(m.id),
+            )
+          : matching,
+      ),
+    [saved, hits, matching, likes, off, selected],
+  );
+  const focus = selected;
+  const focusKey = focus && site(focus);
+  const groups = useMemo(
+    () => (region ? clusters(sites, region, width, focusKey) : []),
+    [sites, region, width, focusKey],
+  );
+  const bottom = safe.bottom + 92,
+    top = safe.top + 8;
+  const available = height - top - bottom;
+  const drawer =
+    level === 0
+      ? 56
+      : Math.max(
+          112,
+          available * (level === 1 ? 0.39 : selected ? 0.61 : 0.77),
+        );
+  const panel = drawer;
+  const padding = useMemo(
+    () => ({
+      left: 0,
+      right: 0,
+      top: top + Math.max(0, Math.min(54, available - panel - 68)),
+      bottom: bottom + Math.round(panel),
+    }),
+    [bottom, top, panel, available],
+  );
+  const duration = reduce ? 0 : 520;
+  function center(
+    p: Point,
+    span = p.category === "country"
+      ? 12
+      : p.category === "state"
+        ? 2
+        : p.category === "city"
+          ? 0.11
+          : p.category === "street"
+            ? 0.019
+            : 0.006,
+  ) {
+    if (p.lat != null)
+      map.current?.animateToRegion(
+        { ...coord(p), longitudeDelta: span, latitudeDelta: span },
+        duration,
+      );
+  }
+  function fit(points: Point[]) {
+    const list = points.filter((p) => p.lat != null);
+    if (list.length === 1) center(list[0]);
+    else if (list.length)
+      map.current?.fitToCoordinates(list.map(coord), {
+        edgePadding: { left: 40, right: 40, top: 66, bottom: 30 },
+        animated: !reduce,
+      });
+  }
+  useEffect(() => {
+    if (ready) return;
+    const timer = setTimeout(() => delay(true), 12000);
+    return () => clearTimeout(timer);
+  }, [ready, attempt]);
+  function detail(id: string) {
+    highlightId(id);
+    open(id);
+  }
+  function choose(p: Point) {
+    pin(p);
+    center(p);
+  }
+  function tag(p: Point, kind: Status) {
+    if (!p.name.trim()) return warn("Name this pin first.");
+    changeMark(repo, p, kind);
+    refresh();
+  }
+  async function gps(around = false) {
+    const c = await locate();
+    if (!c) return;
+    pin();
+    setOrigin(c);
+    radius(around ? 2 : 0);
+    snap(around ? 1 : 0);
+    type("");
+    map.current?.animateToRegion(
+      {
+        longitude: c[0],
+        latitude: c[1],
+        latitudeDelta: around ? 0.045 : 0.012,
+        longitudeDelta: around ? 0.045 : 0.012,
+      },
+      duration,
+    );
+  }
   const pin = (p?: Point) => {
     client.cancel();
+    resolveAddress("");
+    set([]);
     say("");
     warn("");
     find(p);
+    radius(0);
+    snap(p ? 1 : 0);
     show("");
   };
   function run(r: Request) {
@@ -138,7 +378,9 @@ export function Discover({
     say("Searching…");
     set([]);
     client.run(r, (rows, msg) => {
-      set(rows.map((x) => resolvePoint(x, places)));
+      if (r.mode === "reverse") resolveAddress(rows[0]?.address || "");
+      set(rows.map((x) => resolvePoint(x, allPlaces)));
+      if (r.mode === "nearby" && r.bounds && rows.length) snap(1);
       say(msg);
     });
   }
@@ -150,6 +392,7 @@ export function Discover({
     }
     set([]);
     select(category);
+    remember(region);
     pin();
     const {
       longitude: x,
@@ -175,9 +418,9 @@ export function Discover({
     });
   }
   function tap(c: Coord, name?: string, long?: boolean) {
-    pin({ ...manual(), name: name || "", lon: c[0], lat: c[1] });
-    set([]);
-    show("place");
+    const dropped = { ...manual(), name: name || "", lon: c[0], lat: c[1] };
+    pin(dropped);
+    center(dropped, Math.min(region?.longitudeDelta || 0.01, 0.03));
     if (!long) run({ mode: "reverse", center: c });
   }
   const outcome = status ? (
@@ -199,170 +442,565 @@ export function Discover({
       find({ ...p, saved: next ? 0 : 1 });
     });
   }
-  const results = hits.map((x) => (
-    <Action
-      key={x.id}
-      icon={MapPin}
-      label={x.name}
-      detail={x.address || x.city}
-      on={() => {
-        pin(x);
-        set([]);
-        show("place");
-      }}
-    />
-  ));
+
+  const [explored, explore] = useState(false);
+  const moved =
+    explored &&
+    region &&
+    anchor &&
+    (Math.abs(region.latitude - anchor.latitude) > anchor.latitudeDelta * 0.3 ||
+      Math.abs(region.longitude - anchor.longitude) >
+        anchor.longitudeDelta * 0.3 ||
+      Math.abs(Math.log(region.longitudeDelta / anchor.longitudeDelta)) > 0.55);
+  const list = useMemo(() => {
+    if (!level || selected) return [];
+    const term = query.trim().toLowerCase();
+    const items = sites.filter(({ point: p, items }) =>
+      near && origin
+        ? km(origin, p) <= near && items.length
+        : level === 1 && region
+          ? visible(p, region)
+          : !term ||
+            [p.name, p.city, p.address, ...items.map((m) => m.title)]
+              .join(" ")
+              .toLowerCase()
+              .includes(term),
+    );
+    return items.sort((a, b) =>
+      sort === "Name"
+        ? a.point.name.localeCompare(b.point.name)
+        : sort === "Most memories"
+          ? b.items.length - a.items.length
+          : (b.items[0]?.date || "").localeCompare(a.items[0]?.date || ""),
+    );
+  }, [sites, region, level, query, sort, near, origin, selected]);
+  const card = { ...surface, backgroundColor: t.paper.slice(0, 7) };
+  const empty = !stops.length && !active && !selected && !sites.length;
+  const marker =
+    selected && !sites.some((s) => site(s.point) === site(selected))
+      ? selected
+      : undefined;
+  const dates = previous
+    .map((m) => m.date)
+    .filter(Boolean)
+    .sort();
+  const label = selected
+    ? selected.name || "Dropped pin"
+    : near
+      ? list.reduce((n, s) => n + s.items.length, 0) +
+        " memories within " +
+        near +
+        " km"
+      : empty
+        ? "Where did your story happen?"
+        : (level === 1 ? "In view" : "Places") +
+          "  ·  " +
+          (level ? list.length : sites.length);
   return (
     <View style={{ flex: 1, backgroundColor: t.bg }}>
-      {trail ? (
-        <TrailPlayback
-          stops={dated}
-          startId={trailId ?? ""}
-          open={(id) => {
-            setTrailId(id);
-            open(id);
-          }}
-          title={title}
-          filtered={active}
-        />
-      ) : (
-        <Atlas
-          big
-          home={stops[stops.length - 1]?.place}
-          memories={matching}
-          visits={visits}
-          points={[
-            ...new Map([...saved, ...hits].map((p) => [p.id, p])).values(),
-          ]}
-          selected={selected}
-          area={area}
-          located={(c) => {
-            locate(c);
-            pin();
-          }}
-          select={(x) => {
-            pin(x);
-            show("place");
-          }}
-          drop={tap}
-        />
-      )}
-      <View
-        style={{
-          position: "absolute",
-          top: safe.top + 6,
-          width: 200,
-          alignSelf: "center",
+      <MapView
+        ref={map}
+        key={attempt}
+        style={StyleSheet.absoluteFill}
+        initialRegion={{
+          latitude: 16,
+          longitude: 0,
+          latitudeDelta: 110,
+          longitudeDelta: 140,
+        }}
+        toolbarEnabled={false}
+        poiClickEnabled
+        userInterfaceStyle={t.dark ? "dark" : "light"}
+        mapType={style}
+        mapPadding={padding}
+        onMapReady={() => {
+          loaded(true);
+          delay(false);
+          if (selected) center(selected);
+          else fit(saved);
+        }}
+        onRegionChangeComplete={(r, details) => {
+          area(r);
+          if (details?.isGesture) explore(true);
+          if (!explored && !details?.isGesture) remember(r);
+          else remember((old) => old ?? r);
+        }}
+        onPanDrag={() => {
+          if (!explored) explore(true);
+          if (level) snap(0);
+        }}
+        onPress={(e) => {
+          if (e.nativeEvent.action === "marker-press") return;
+          if (sheet === "search") {
+            show("");
+            return;
+          }
+          const c = e.nativeEvent.coordinate;
+          tap([c.longitude, c.latitude]);
+        }}
+        onLongPress={(e) => {
+          const c = e.nativeEvent.coordinate;
+          tap([c.longitude, c.latitude], undefined, true);
+        }}
+        onPoiClick={(e) => {
+          const { coordinate: c, name } = e.nativeEvent;
+          tap([c.longitude, c.latitude], name);
         }}
       >
-        <Material>
-          <Segments
-            items={[{ label: "Map" }, { label: "Trail" }]}
-            index={trail ? 1 : 0}
-            on={(i) => {
-              if (!!i === trail) return;
-              setTrailId(i ? "" : null);
-              client.cancel();
-            }}
-          />
-        </Material>
-      </View>
-      {!trail && (
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          pointerEvents="box-none"
-          style={{
-            position: "absolute",
-            left: 14,
-            right: 14,
-            top: safe.top + 62,
-            maxHeight: "60%",
-          }}
-        >
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ gap: 6 }}
-          >
-            <PlaceSearch
-              places={places}
-              origin={origin}
-              pin={(x) => {
-                set([]);
-                pin(x);
+        {groups.map((group) => {
+          const { point, items } = group[0];
+          const active = items.find((m) => m.id === highlight);
+          return (
+            <MemoryPin
+              key={site(point)}
+              group={group}
+              likes={off.includes("Favorites") ? noLikes : likes}
+              active={active}
+              mark={marks[point.id]?.flags.find(
+                (k) => !off.includes(k === "Favorite" ? "Favorites" : k),
+              )}
+              on={() => {
+                if (group.length > 1) fit(group.map((s) => s.point));
+                else if (items.length === 1) detail(items[0].id);
+                else {
+                  pin(allPlaces.find((p) => p.id === point.id) ?? point);
+                  if (!visible(point, region!, 0.26)) center(point);
+                }
               }}
             />
-          </ScrollView>
-        </KeyboardAvoidingView>
-      )}
-      {!trail && (
+          );
+        })}
+        {marker?.lat != null && (
+          <GuidePin key={marker.id} point={marker} on={() => snap(1)} />
+        )}
+        {origin && (
+          <Marker
+            coordinate={{ longitude: origin[0], latitude: origin[1] }}
+            title="You"
+            pinColor="#2162CE"
+          />
+        )}
+      </MapView>
+      <View
+        pointerEvents="box-none"
+        style={{
+          position: "absolute",
+          top,
+          left: safe.left + 14,
+          right: safe.right + 14,
+          gap: 10,
+          maxHeight: Math.max(180, available - 8),
+        }}
+      >
+        {sheet === "search" ? (
+          <MapSearch
+            data={data}
+            places={allPlaces}
+            repo={repo}
+            title={title}
+            origin={origin}
+            open={detail}
+            pick={choose}
+            close={() => show("")}
+            nearby={() => {
+              show("");
+              void gps(true);
+            }}
+            categories={() => show("categories")}
+          />
+        ) : (
+          <>
+            <View
+              style={{ flexDirection: "row", gap: 8, alignItems: "center" }}
+            >
+              <Animated.View
+                entering={FadeIn}
+                exiting={FadeOut}
+                style={{
+                  ...card,
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 6,
+                }}
+              >
+                <Pressable
+                  accessibilityRole="search"
+                  onPress={() => show("search")}
+                  style={{
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 9,
+                    paddingLeft: 10,
+                    minHeight: 48,
+                  }}
+                >
+                  <Search size={19} color={t.sub} />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: t.sub, fontSize: 15, flex: 1 }}
+                  >
+                    {width < 385
+                      ? "Search places"
+                      : "Search places or memories"}
+                  </Text>
+                </Pressable>
+                <IconButton
+                  icon={SlidersHorizontal}
+                  active={active}
+                  label="Memory Lens"
+                  on={() => show("filters")}
+                />
+              </Animated.View>
+              <View style={{ ...card, borderRadius: 16 }}>
+                <IconButton
+                  label="Saved Places"
+                  icon={Bookmark}
+                  on={() => {
+                    Keyboard.dismiss();
+                    show("saved");
+                  }}
+                />
+              </View>
+            </View>
+            {slow && (
+              <Notice
+                text="Map unavailable. Your saved places are still here."
+                retry={() => {
+                  delay(false);
+                  retry(attempt + 1);
+                }}
+              />
+            )}
+            {!!moved && !selected && (
+              <Animated.View
+                entering={FadeIn}
+                exiting={FadeOut}
+                style={{ ...card, alignSelf: "center" }}
+              >
+                <Pressable
+                  onPress={() => search(group)}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                  }}
+                >
+                  <Search color={t.link} size={16} />
+                  <T>Search this area</T>
+                </Pressable>
+              </Animated.View>
+            )}
+            {!selected && outcome}
+          </>
+        )}
+      </View>
+      {sheet !== "search" && level < 2 && (
         <View
           style={{
+            ...card,
             position: "absolute",
-            bottom: safe.bottom + 92,
-            left: 14,
-            right: 14,
-            gap: 8,
+            right: safe.right + 14,
+            top: top + (available < 380 ? 60 : 106),
+            flexDirection: available < 380 ? "row" : "column",
           }}
         >
-          {!selected && outcome}
-          {selected ? (
-            <Material>
-              <View style={{ padding: 12, gap: 6 }}>
-                <HeaderRow
-                  p={selected}
-                  expand={() => show("place")}
-                  close={() => pin()}
-                />
+          <IconButton icon={LocateFixed} label="My location" on={() => gps()} />
+          <IconButton
+            icon={Layers}
+            label="Map layers"
+            on={() => show("layers")}
+          />
+          {!level && (
+            <IconButton
+              icon={Maximize2}
+              label="Fit places"
+              on={() => fit(sites.map((s) => s.point))}
+            />
+          )}
+        </View>
+      )}
+      {sheet !== "search" && (
+        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+          {empty && !level && (
+            <View
+              style={{
+                ...card,
+                position: "absolute",
+                bottom: bottom + 66,
+                left: 12,
+                padding: 10,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <TrailMascot size={36} expression="curious" />
+              <T>Tap anywhere to remember a place.</T>
+            </View>
+          )}
+          <Drawer
+            label={label}
+            height={drawer}
+            level={level}
+            snap={snap}
+            bottom={bottom}
+          >
+            {selected ? (
+              <>
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  <View style={{ flex: 1 }}>
+                    {selected.source === "manual" &&
+                    !places.some((p) => p.id === selected.id) ? (
+                      <Greeting key={selected.id} />
+                    ) : (
+                      <T muted>
+                        {[
+                          selected.category,
+                          selected.address || selected.city,
+                          origin && distance(origin, selected),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </T>
+                    )}
+                  </View>
+                  <IconButton icon={X} label="Close place" on={() => pin()} />
+                </View>
+                {selected.source === "manual" && !!address && (
+                  <T muted>Near {address}</T>
+                )}
+                {selected.source === "manual" &&
+                  !places.some((p) => p.id === selected.id) && (
+                    <Field
+                      label="Place name"
+                      value={selected.name}
+                      set={(name) => find({ ...selected, name })}
+                    />
+                  )}
+                {!!bad && <Notice text={bad} error />}
                 <Row>
                   <B
                     active
-                    on={() =>
-                      selected.name.trim() ? add(selected) : show("place")
-                    }
+                    on={() => {
+                      if (!selected.name.trim())
+                        return warn("Name this pin first.");
+                      add(selected);
+                    }}
                   >
-                    Add experience
+                    Add a memory
                   </B>
                   <IconButton
                     icon={Bookmark}
                     active={!!selected.saved}
-                    label={selected.saved ? "Remove bookmark" : "Save place"}
+                    label={
+                      selected.saved ? "Remove bookmark" : "Bookmark this place"
+                    }
+                    on={() => bookmark(selected)}
+                  />
+                  {selected.lon !== null && (
+                    <IconButton
+                      icon={Navigation}
+                      label="Directions"
+                      on={() => {
+                        const dest = selected.lat + "," + selected.lon;
+                        Linking.openURL(
+                          Platform.OS === "ios"
+                            ? "https://maps.apple.com/?daddr=" + dest
+                            : "https://www.google.com/maps/dir/?api=1&destination=" +
+                                dest,
+                        ).catch(() => {
+                          show("");
+                          toast("Directions unavailable", "error");
+                        });
+                      }}
+                    />
+                  )}
+                </Row>
+
+                {!!previous.length && (
+                  <T>
+                    {previous.length}{" "}
+                    {previous.length === 1 ? "memory" : "memories"}
+                    {dates.length
+                      ? " · " +
+                        readable(dates[0]) +
+                        (dates[0] !== dates.at(-1)
+                          ? " – " + readable(dates.at(-1)!)
+                          : "")
+                      : ""}
+                  </T>
+                )}
+                {previous.map((m) => (
+                  <Preview
+                    key={m.id}
+                    memory={m}
+                    title={title(m)}
+                    on={() => detail(m.id)}
+                  />
+                ))}
+                <Row>
+                  {(["Favorite", "Visited", "Lived"] as const).map((k) => (
+                    <B
+                      key={k}
+                      active={marks[selected.id]?.flags.includes(k)}
+                      on={() => tag(selected, k)}
+                    >
+                      {k === "Favorite"
+                        ? "Favorite place"
+                        : "Mark as " + k.toLowerCase()}
+                    </B>
+                  ))}
+                </Row>
+                {outcome}
+                {selected.lat != null && (
+                  <Action
+                    icon={Search}
+                    label="Find nearby places"
                     on={() =>
-                      selected.name.trim() ? bookmark(selected) : show("place")
+                      run({
+                        mode: "nearby",
+                        center: [selected.lon!, selected.lat!],
+                        radius: 150,
+                      })
                     }
                   />
-                </Row>
-              </View>
-            </Material>
-          ) : (
-            <Toolbar>
-              <IconButton
-                icon={SlidersHorizontal}
-                active={active}
-                label="Filter map"
-                on={() => show("filters")}
-              />
-              <View style={{ flex: 1 }}>
-                <B on={() => search(group)}>Search this area</B>
-              </View>
-              <IconButton
-                icon={Compass}
-                label="Nearby categories"
-                on={() => show("nearby")}
-              />
-              <IconButton
-                icon={List}
-                label="Places list"
-                on={() => show("list")}
-              />
-            </Toolbar>
-          )}
+                )}
+                {!!hits.length && (
+                  <>
+                    <T>Possible matches</T>
+                    {hits.map((p) => (
+                      <Action
+                        key={p.id}
+                        label={p.name}
+                        icon={MapPin}
+                        detail={p.address || p.city}
+                        on={() => choose(p)}
+                      />
+                    ))}
+                  </>
+                )}
+                {(!!hits.length ||
+                  !!address ||
+                  selected.source === "geoapify") && <Credit />}
+              </>
+            ) : (
+              <>
+                {near ? (
+                  <Row>
+                    {[1, 2, 5, 10].map((n) => (
+                      <B key={n} active={near === n} on={() => radius(n)}>
+                        {n} km
+                      </B>
+                    ))}
+                    <B on={() => radius(0)}>All places</B>
+                  </Row>
+                ) : (
+                  <>
+                    {level === 2 && (
+                      <>
+                        <SearchBar
+                          label="Filter places"
+                          value={query}
+                          set={type}
+                        />
+                        <Row>
+                          {["Recent", "Name", "Most memories"].map((x) => (
+                            <B key={x} active={sort === x} on={() => order(x)}>
+                              {x}
+                            </B>
+                          ))}
+                          <B active={active} on={() => show("filters")}>
+                            Memory Lens
+                          </B>
+                        </Row>
+                      </>
+                    )}
+                    <Row>
+                      <B on={() => gps(true)}>Nearby memories</B>
+                      <IconButton
+                        icon={Compass}
+                        label="Nearby categories"
+                        on={() => show("categories")}
+                      />
+                    </Row>
+                  </>
+                )}
+                {!list.length && (
+                  <T muted>
+                    {near
+                      ? "No memories in this radius."
+                      : level === 1
+                        ? "No places in view. Swipe up for all places."
+                        : "No matching places."}
+                  </T>
+                )}
+                {list.slice(0, limit).map(({ point: p, items }) =>
+                  near ? (
+                    items.map((m) => (
+                      <Preview
+                        key={m.id}
+                        memory={m}
+                        place={p}
+                        title={title(m)}
+                        on={() => detail(m.id)}
+                      />
+                    ))
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      key={site(p)}
+                      onPress={() =>
+                        choose(allPlaces.find((x) => x.id === p.id) ?? p)
+                      }
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 12,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      {items[0] ? (
+                        <Thumbnail key={items[0].id} memory={items[0]} />
+                      ) : (
+                        <MapPin color={t.link} />
+                      )}
+                      <View style={{ flex: 1 }}>
+                        <T>{p.name}</T>
+                        <T muted>
+                          {[
+                            p.city,
+                            items.length === 1
+                              ? "1 memory"
+                              : items.length + " memories",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </T>
+                      </View>
+                      {!!p.saved && <Bookmark color={t.link} size={18} />}
+                    </Pressable>
+                  ),
+                )}
+                {list.length > limit && (
+                  <B on={() => more(limit + 32)}>Show more places</B>
+                )}
+                {!!hits.length && <Credit />}
+              </>
+            )}
+          </Drawer>
         </View>
       )}
-      {sheet === "filters" && (
-        <FilterSheet
+
+      {!hidden && sheet === "filters" && (
+        <Lens
           value={filter}
-          apply={(v) => {
-            apply(v);
+          apply={(f) => {
+            apply(f);
+            pin();
             set([]);
           }}
           memories={memories}
@@ -370,7 +1008,65 @@ export function Discover({
           close={() => show("")}
         />
       )}
-      {sheet === "nearby" && (
+      <SavedPlaces
+        {...{
+          repo,
+          places: allPlaces,
+          marks,
+          refresh,
+        }}
+        distance={distanceFromUser}
+        locate={async () => {
+          const c = await locate();
+          if (c) setOrigin(c);
+          return !!c;
+        }}
+        visible={sheet === "saved" && !hidden}
+        close={() => show("")}
+        add={(p) => {
+          show("");
+          add(p);
+        }}
+        view={(p) => {
+          highlightId(memories.find((m) => m.place === p.id)?.id || "");
+          choose(p);
+        }}
+      />
+      {sheet === "layers" && (
+        <Sheet title="Map layers" close={() => show("")} flushBottom>
+          {Object.entries(layerIcons).map(([name, Icon]) => (
+            <Action
+              key={name}
+              icon={Icon}
+              label={name}
+              detail={off.includes(name) ? "Hidden" : "Visible"}
+              on={() => {
+                const next = off.includes(name)
+                  ? off.filter((x) => x !== name)
+                  : [...off, name];
+                hide(next);
+                repo.set("map.layers", JSON.stringify(next));
+              }}
+            />
+          ))}
+          <T>Map style</T>
+          <Row>
+            {(["standard", "satellite", "hybrid"] as const).map((x) => (
+              <B
+                key={x}
+                active={style === x}
+                on={() => {
+                  changeStyle(x);
+                  repo.set("map.style", x);
+                }}
+              >
+                {x}
+              </B>
+            ))}
+          </Row>
+        </Sheet>
+      )}
+      {sheet === "categories" && (
         <Sheet title="Discover nearby" close={() => show("")}>
           <Row>
             {["", ...Object.keys(choices)].map((x) => (
@@ -381,154 +1077,6 @@ export function Discover({
           </Row>
         </Sheet>
       )}
-      {sheet === "list" && (
-        <Sheet title="Places" close={() => show("")}>
-          {results}
-          {!!hits.length && <Credit />}
-          {!saved.length && !hits.length && (
-            <Empty
-              title="No places in this view"
-              detail="Search for a place or hold the map to drop a pin."
-            />
-          )}
-          {saved.map((p) => (
-            <Action
-              key={p.id}
-              icon={p.saved ? Bookmark : MapPin}
-              label={p.name}
-              detail={p.city}
-              on={() => {
-                pin(p);
-                show("place");
-              }}
-            />
-          ))}
-        </Sheet>
-      )}
-      {selected && sheet === "place" && (
-        <Sheet title={selected.name || "Dropped pin"} close={() => show("")}>
-          {selected.source === "manual" &&
-            !places.some((x) => x.id === selected.id) && (
-              <Field
-                label="Place name"
-                value={selected.name}
-                set={(name) => find({ ...selected, name })}
-              />
-            )}
-          {!!bad && <Notice text={bad} error />}
-          {!!(
-            selected.category ||
-            selected.address ||
-            selected.city ||
-            origin
-          ) && (
-            <T muted>
-              {[
-                selected.category,
-                selected.address || selected.city,
-                origin && distance(origin, selected),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </T>
-          )}
-          <Row>
-            <B
-              active
-              on={() => {
-                if (!selected.name.trim()) return warn("Name this pin first.");
-                show("");
-                add(selected);
-              }}
-            >
-              Add experience
-            </B>
-            <IconButton
-              icon={Bookmark}
-              active={!!selected.saved}
-              label={selected.saved ? "Remove bookmark" : "Save place"}
-              on={() => {
-                bookmark(selected);
-                if (selected.name.trim()) show("");
-              }}
-            />
-            {selected.lon !== null && (
-              <IconButton
-                icon={Navigation}
-                label="Directions"
-                on={() => {
-                  const dest = selected.lat + "," + selected.lon;
-                  Linking.openURL(
-                    Platform.OS === "ios"
-                      ? "https://maps.apple.com/?daddr=" + dest
-                      : "https://www.google.com/maps/dir/?api=1&destination=" +
-                          dest,
-                  ).catch(() => {
-                    show("");
-                    toast("Directions unavailable", "error");
-                  });
-                }}
-              />
-            )}
-          </Row>
-          {previous.map((m) => (
-            <Card
-              list
-              key={m.id}
-              m={m}
-              title={title(m)}
-              on={() => {
-                show("");
-                open(m.id);
-              }}
-            />
-          ))}
-          {outcome}
-          {selected.lon !== null && (
-            <Action
-              icon={Search}
-              label="Find nearby places"
-              on={() =>
-                run({
-                  mode: "nearby",
-                  center: [selected.lon!, selected.lat!],
-                  radius: 150,
-                })
-              }
-            />
-          )}
-          {!!hits.length && (
-            <>
-              <T size={19}>Possible matches</T>
-              {results}
-            </>
-          )}
-          {(!!hits.length || selected.source === "geoapify") && <Credit />}
-        </Sheet>
-      )}
-    </View>
-  );
-}
-function HeaderRow({
-  p,
-  expand,
-  close,
-}: {
-  p: Point;
-  expand: () => void;
-  close: () => void;
-}) {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center" }}>
-      <View style={{ flex: 1 }}>
-        <Action
-          icon={ChevronUp}
-          label={p.name || "Dropped pin"}
-          detail={p.city}
-          on={expand}
-        />
-      </View>
-      <IconButton icon={X} label="Close place" on={close} />
     </View>
   );
 }

@@ -30,7 +30,7 @@
         {
           "photosPermission": "Choose photos to keep with your memories.",
           "microphonePermission": false,
-          "cameraPermission": false
+          "cameraPermission": "Take photos for your memories and private keepsakes."
         }
       ],
       [

@@ -1,27 +1,21 @@
 import React, { useEffect, useState } from "react";
-import {
-  Keyboard,
-  View,
-  Pressable,
-  Platform,
-  StyleSheet,
-  Text,
-} from "react-native";
+import { Keyboard, Platform, View, Pressable, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
-import { House, MapPin, Plus, Layers, UserRound } from "lucide-react-native";
+import { House, MapPin, Plus, Images, UserRound } from "lucide-react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
+  interpolateColor,
   withSpring,
   withTiming,
   useReducedMotion,
 } from "react-native-reanimated";
 import * as H from "expo-haptics";
 import { useT } from "./ui";
-export const tabs = ["Home", "Map", "Add", "Archive", "You"];
-const icons = [House, MapPin, Plus, Layers, UserRound];
+export const tabs = ["Home", "Map", "Add", "Memories", "You"];
+const icons = [House, MapPin, Plus, Images, UserRound];
 function Item({
   i,
   active,
@@ -39,17 +33,30 @@ function Item({
   const style = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
-  const color = active ? (t.dark ? "#99BCFF" : "#1B5DCE") : t.sub;
+  const progress = useSharedValue(active ? 1 : 0);
+  useEffect(
+    () => progress.set(withTiming(active ? 1 : 0, { duration: 180 })),
+    [progress, active],
+  );
+  const labelStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(
+      progress.get(),
+      [0, 1],
+      [t.sub, t.dark ? "#99BCFF" : "#2162CE"],
+    ),
+  }));
+  const muted = useAnimatedStyle(() => ({ opacity: 1 - progress.get() }));
+  const accent = useAnimatedStyle(() => ({ opacity: progress.get() }));
   return (
     <Pressable
       accessibilityRole={add ? "button" : "tab"}
       accessibilityLabel={tabs[i]}
       accessibilityState={{ selected: active }}
       onPressIn={() => {
-        if (!reduce) scale.set(withSpring(0.86));
+        if (!reduce) scale.set(withTiming(0.95, { duration: 150 }));
       }}
       onPressOut={() => {
-        scale.set(withSpring(1, { damping: 13, stiffness: 260 }));
+        scale.set(withTiming(1, { duration: 180 }));
       }}
       onPress={() => {
         if (!active) {
@@ -66,9 +73,9 @@ function Item({
     >
       <Animated.View style={[{ alignItems: "center", gap: 3 }, style]}>
         {add ? (
-          <LinearGradient
-            colors={["#4189F5", "#1955BA"]}
+          <View
             style={{
+              backgroundColor: "#2162CE",
               height: 44,
               width: 44,
               borderRadius: 25,
@@ -76,21 +83,35 @@ function Item({
               justifyContent: "center",
             }}
           >
+            <LinearGradient
+              colors={["#4189F5", "#1955BA"]}
+              style={[StyleSheet.absoluteFill, { borderRadius: 25 }]}
+            />
+
             <Plus color="white" size={23} />
-          </LinearGradient>
+          </View>
         ) : (
           <>
-            <Icon color={color} strokeWidth={active ? 2.4 : 1.8} size={19} />
-            <Text
+            <View>
+              <Animated.View style={muted}>
+                <Icon color={t.sub} size={19} strokeWidth={1.9} />
+              </Animated.View>
+              <Animated.View style={[StyleSheet.absoluteFill, accent]}>
+                <Icon
+                  color={t.dark ? "#99BCFF" : "#2162CE"}
+                  size={19}
+                  strokeWidth={2.1}
+                />
+              </Animated.View>
+            </View>
+            <Animated.Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
               maxFontSizeMultiplier={1.25}
-              style={{
-                fontWeight: active ? "700" : "500",
-                fontSize: 11,
-                color,
-              }}
+              style={[labelStyle, { fontWeight: "600", fontSize: 11 }]}
             >
               {tabs[i]}
-            </Text>
+            </Animated.Text>
           </>
         )}
       </Animated.View>
@@ -108,8 +129,9 @@ export function Dock({
 }) {
   const t = useT(),
     { bottom } = useSafeAreaInsets(),
-    [width, measure] = useState(0),
     reduce = useReducedMotion();
+
+  const [width, measure] = useState(0);
   const lead = useSharedValue(tab),
     tail = useSharedValue(tab);
   useEffect(() => {
@@ -120,15 +142,6 @@ export function Dock({
       ? tab
       : withSpring(tab, { damping: 25, stiffness: 215 });
   }, [tab, reduce, lead, tail]);
-  const [typing, keyboard] = useState(false);
-  useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", () => keyboard(true)),
-      hide = Keyboard.addListener("keyboardDidHide", () => keyboard(false));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
   const motion = useAnimatedStyle(() => {
     const delta = Math.min(0.55, Math.abs(lead.value - tail.value));
     return {
@@ -139,14 +152,19 @@ export function Dock({
       ],
     };
   });
+  const [typing, keyboard] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", () => keyboard(true)),
+      hide = Keyboard.addListener("keyboardDidHide", () => keyboard(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
   const visibility = useSharedValue(hidden ? 0 : 1);
   useEffect(() => {
     visibility.set(
-      reduce
-        ? hidden
-          ? 0
-          : 1
-        : withTiming(hidden ? 0 : 1, { duration: hidden ? 125 : 310 }),
+      reduce ? (hidden ? 0 : 1) : withTiming(hidden ? 0 : 1, { duration: 180 }),
     );
   }, [hidden, visibility, reduce]);
   const slide = useAnimatedStyle(() => ({

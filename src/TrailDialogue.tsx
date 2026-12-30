@@ -33,13 +33,13 @@ export function dialogueFrames(intro: string, question: string) {
     end += character.length;
     const pause =
       end === intro.length
-        ? 260
+        ? 150
         : /[.!?]/.test(character)
-          ? 165
+          ? 100
           : /[,;:]/.test(character)
-            ? 95
+            ? 55
             : 0;
-    frames.push({ end, delay: pause + 30 + Math.round(Math.random() * 20) });
+    frames.push({ end, delay: pause + 14 + Math.round(Math.random() * 10) });
   }
   return frames;
 }
@@ -51,13 +51,19 @@ export function TrailDialogue({
   finish,
   greeted,
   speechBeat,
+  compact = false,
+  guide = false,
+  advanceable = false,
 }: {
   intro: string;
   question: string;
   speaking: boolean;
   finish: () => void;
-  greeted: () => void;
+  greeted?: () => void;
   speechBeat: SharedValue<number>;
+  compact?: boolean;
+  guide?: boolean;
+  advanceable?: boolean;
 }) {
   const t = useT();
   const { width } = useWindowDimensions();
@@ -101,10 +107,10 @@ export function TrailDialogue({
             ),
           );
         }
-        if (frames[frame]?.end === intro.length) greeted();
+        if (frames[frame]?.end === intro.length) greeted?.();
         show(frame + 1);
       },
-      frames[frame - 1]?.delay ?? 360,
+      frames[frame - 1]?.delay ?? 160,
     );
     return () => clearTimeout(timer);
   }, [
@@ -124,12 +130,25 @@ export function TrailDialogue({
   function line(value: string, start: number, large: boolean) {
     const style = large
       ? {
-          fontSize: width < 375 ? 21 : 25,
-          letterSpacing: -0.65,
-          fontWeight: "700" as const,
+          fontSize: guide
+            ? width < 375
+              ? 19
+              : 21
+            : compact
+              ? 17
+              : width < 375
+                ? 21
+                : 25,
+          lineHeight: guide ? 28 : compact ? 22 : undefined,
+          letterSpacing: guide || compact ? -0.35 : -0.65,
+          fontWeight: compact ? ("600" as const) : ("700" as const),
           color: t.ink,
         }
-      : { fontSize: 17, fontWeight: "600" as const, color: t.link };
+      : {
+          fontSize: compact ? 14 : 17,
+          fontWeight: "600" as const,
+          color: t.link,
+        };
     const count = Math.max(0, Math.min(value.length, end - start));
     const cursor = typing && end >= start && end < start + value.length;
     return (
@@ -149,17 +168,23 @@ export function TrailDialogue({
   return (
     <Pressable
       onPress={finish}
-      accessibilityRole={speaking ? "button" : "header"}
-      accessibilityLabel={intro + " " + question}
-      accessibilityHint={speaking ? "Show the full message" : undefined}
+      accessibilityRole={speaking || advanceable ? "button" : "header"}
+      accessibilityLabel={[intro, question].filter(Boolean).join(" ")}
+      accessibilityHint={
+        speaking
+          ? "Show the full message"
+          : advanceable
+            ? "Next sentence"
+            : undefined
+      }
       style={{
-        gap: 6,
+        gap: compact ? 3 : 6,
         justifyContent: "center",
-        minHeight: 84,
+        minHeight: compact ? 48 : 84,
         paddingVertical: 6,
       }}
     >
-      {line(intro, 0, false)}
+      {!!intro && line(intro, 0, false)}
       {line(question, intro.length, true)}
     </Pressable>
   );

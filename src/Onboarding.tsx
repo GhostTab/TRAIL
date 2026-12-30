@@ -23,9 +23,7 @@ import {
   Coffee,
   Compass,
   Landmark,
-  MapPin,
   Music,
-  Navigation,
   Sun,
   Trees,
   X,
@@ -34,9 +32,9 @@ import {
 import Animated, {
   FadeInDown,
   FadeIn,
+  useAnimatedStyle,
   ReduceMotion,
   useReducedMotion,
-  useAnimatedStyle,
   useSharedValue,
   useDerivedValue,
   useAnimatedScrollHandler,
@@ -49,39 +47,39 @@ import { File } from "expo-file-system";
 import * as Picker from "expo-image-picker";
 import { randomUUID } from "expo-crypto";
 import * as H from "expo-haptics";
-import { type repository, Place } from "./store";
+import { type repository } from "./store";
 import { type Draft } from "./Editor";
-import { T, B, useT, photo } from "./ui";
-import { Notice, IconButton, Action } from "./kit";
-import { LocationPicker, manual } from "./maps";
-import { locate } from "./locate";
+import { useT, photo } from "./ui";
+import { GlassButton } from "./GlassButton";
+import { Action, IconButton, Notice } from "./kit";
 import { DatePicker } from "./DatePicker";
 import {
   resume,
   advance,
   previous,
   interests,
-  invitations,
+  guideLines,
   type Answers,
 } from "./journey";
 import { TrailDialogue } from "./TrailDialogue";
 import { mascotPosition } from "./mascotPosition";
 import Welcome from "./Welcome";
-import type { Expression } from "./TrailMascot";
+import { useForeground, type Expression } from "./TrailMascot";
 import { JourneyLine } from "./JourneyLine";
 const icons = [Coffee, Music, Compass, Landmark, Trees, Sun, Sparkles];
 function Option({
+  item,
   i,
   active,
   on,
 }: {
+  item: string;
   i: number;
   active: boolean;
   on: () => void;
 }) {
   const t = useT(),
     Icon = icons[i],
-    reduce = useReducedMotion(),
     scale = useSharedValue(1);
   const motion = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -91,9 +89,7 @@ function Option({
       <Pressable
         accessibilityRole="checkbox"
         accessibilityState={{ checked: active }}
-        onPressIn={() => {
-          if (!reduce) scale.set(withSpring(0.975));
-        }}
+        onPressIn={() => scale.set(withSpring(0.975))}
         onPressOut={() => scale.set(withSpring(1))}
         onPress={() => {
           H.selectionAsync().catch(() => {});
@@ -118,7 +114,7 @@ function Option({
             color: active ? "white" : t.ink,
           }}
         >
-          {interests[i]}
+          {item}
         </Text>
         {active && (
           <Animated.View
@@ -155,28 +151,42 @@ export default function Onboarding({
     }),
   );
   const { step, name, likes, m, p, include } = a;
-  const [places] = useState(() => repo.read().places);
+
   const [error, warn] = useState(""),
     [busy, loading] = useState(false);
   const scroll = useRef<React.ComponentRef<typeof Animated.ScrollView>>(null),
     saving = useRef(false);
-  const identity = name.trim(),
-    prompt = invitations[interests.indexOf(likes[0])] || invitations[6];
+  const identity = name.trim();
+  const foreground = useForeground();
+  const [leaving, leave] = useState(false);
+  const [sentence, setSentence] = useState(0);
+  const lines = guideLines(identity);
+  const last = sentence === lines.length - 1;
+  const guideExpressions: Expression[] = [
+    "curious",
+    "thinking",
+    "happy",
+    "listening",
+    "speaking",
+    "happy",
+    "curious",
+    "excited",
+  ];
   const heading = [
-    "Trail. Every place tells a story.",
+    "Trail. Every memory leaves a trail",
     "What should I call you?",
     "What do you love to remember?",
-    prompt,
+    "",
     "What would you like to keep?",
-    include ? "Your memory is ready!" : "You're all set!",
+    lines[sentence],
   ][step];
   const intro = [
     "",
     "Hey there!",
     identity ? "Nice to meet you, " + identity + "!" : "Nice to meet you!",
-    "Let's drop a pin.",
+    "",
     "Tell me a little more.",
-    identity ? "Thanks, " + identity + "!" : "Thanks for sharing!",
+    "",
   ][step];
   const single = step === 5;
   const right = step === 2 || step === 4;
@@ -223,12 +233,33 @@ export default function Onboarding({
   const [speaking, speak] = useState(step > 0 && !reduce);
   const greeted = useCallback(
     () => respond((value) => (value === "happy" ? undefined : value)),
-    [],
+    [respond],
   );
   const finish = useCallback(() => {
     speak(false);
     greeted();
   }, [greeted]);
+  const advanceLine = useCallback(() => {
+    if (last) return;
+    setSentence(sentence + 1);
+    speak(!reduce);
+    blinkNow((v) => v + 1);
+    wake((v) => v + 1);
+  }, [sentence, last, reduce, blinkNow, wake, speak, setSentence]);
+  useEffect(() => {
+    if (!foreground || leaving || !single || speaking || last || reduce) return;
+    const timer = setTimeout(advanceLine, Math.max(850, heading.length * 20));
+    return () => clearTimeout(timer);
+  }, [
+    foreground,
+    leaving,
+    single,
+    speaking,
+    last,
+    reduce,
+    advanceLine,
+    heading,
+  ]);
   function observe() {
     wake((v) => v + 1);
     pause(false);
@@ -256,10 +287,11 @@ export default function Onboarding({
   }, [reaction, speaking]);
   const listening = step === 1 && focused && !paused;
   function expression(): Expression {
+    if (leaving) return "happy";
     if (error) return "confused";
     if (reaction) return reaction;
     if (busy) return "thinking";
-    if (step === 5) return speaking ? "speaking" : "celebrating";
+    if (single) return guideExpressions[sentence];
     if (step === 0) return "idle";
     if (listening) return "listening";
     if (speaking) return "speaking";
@@ -296,7 +328,6 @@ export default function Onboarding({
   const gaze = right ? -1 : 1;
   function change(part: Partial<Answers>) {
     wake((v) => v + 1);
-    if (part.p && !p && part.step === undefined) respond("surprised");
     if (part.m?.photos.length && !m.photos.length) respond("happy");
     const next = { ...a, ...part };
     update(next);
@@ -308,6 +339,7 @@ export default function Onboarding({
     }
   }
   function move(next: Answers) {
+    setSentence(0);
     setCrossing(!reduce);
     setScrollX(0);
     if (next.step === 1) select(next.name.length);
@@ -324,7 +356,7 @@ export default function Onboarding({
     change(next);
   }
   function back() {
-    if (busy) return true;
+    if (busy || saving.current) return true;
     if (step > 0) {
       move(previous(a));
       return true;
@@ -357,11 +389,6 @@ export default function Onboarding({
       warn("Try a name or tap Skip.");
       return;
     }
-    if (step === 3 && !skip && p && !Place.safeParse(p).success) {
-      attend(undefined);
-      warn("Name this pin, remove it or skip this step.");
-      return;
-    }
     if (step < 5) {
       move(advance(a, skip));
       return;
@@ -375,7 +402,8 @@ export default function Onboarding({
         include ? p : undefined,
       );
       H.notificationAsync(H.NotificationFeedbackType.Success).catch(() => {});
-      exit();
+      if (reduce) exit();
+      else leave(true);
     } catch {
       saving.current = false;
       warn("Unable to save. Check device storage and try again.");
@@ -403,19 +431,23 @@ export default function Onboarding({
     "Start exploring",
     "Continue",
     "Continue",
-    p ? "Remember this place" : "Continue without a place",
+    "",
     p || m.date || m.notes.trim() || m.photos.length
       ? "Keep this memory"
       : "Continue",
-    "Open my Trail",
+    "Let's get started",
   ][step];
+  function submit() {
+    proceed(step === 4 && !(p || m.date || m.notes.trim() || m.photos.length));
+  }
   return (
     <Welcome
       launch={step === 0 && !start.replay}
       next={() => proceed()}
       destination={destination}
+      onArrival={leaving ? exit : undefined}
       face={{
-        interactive: !crossing,
+        interactive: !crossing && !leaving,
         expression: expression(),
         activity,
         firstLetter,
@@ -494,28 +526,16 @@ export default function Onboarding({
                       gap: 8,
                     }}
                   >
-                    <IconButton icon={ArrowLeft} label="Go back" on={back} />
+                    <GlassButton
+                      variant="icon"
+                      icon={ArrowLeft}
+                      label="Go back"
+                      on={back}
+                    />
                     <View style={{ flex: 1 }}>
-                      <JourneyLine step={step} />
+                      <JourneyLine step={step < 3 ? step + 1 : step} />
                     </View>
-                    {step < 5 ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => proceed(true)}
-                        style={{
-                          minWidth: 48,
-                          minHeight: 48,
-                          justifyContent: "center",
-                          alignItems: "center",
-                        }}
-                      >
-                        <Text style={{ color: t.link, fontWeight: "600" }}>
-                          Skip
-                        </Text>
-                      </Pressable>
-                    ) : (
-                      <View style={{ width: 48 }} />
-                    )}
+                    <GlassButton label="Skip" on={() => proceed(true)} />
                   </View>
                 )}
                 <Animated.ScrollView
@@ -534,7 +554,7 @@ export default function Onboarding({
                   }}
                 >
                   <Animated.View
-                    key={step}
+                    key={single ? "line" + sentence : step}
                     onLayout={(e) => setOrigin(e.nativeEvent.layout.y)}
                     entering={FadeInDown.duration(320).reduceMotion(
                       ReduceMotion.System,
@@ -555,8 +575,10 @@ export default function Onboarding({
                       <TrailDialogue
                         intro={intro}
                         question={heading}
+                        guide={single}
+                        advanceable={single && !last}
                         speaking={speaking}
-                        finish={finish}
+                        finish={single && !speaking ? advanceLine : finish}
                         greeted={greeted}
                         speechBeat={speechBeat}
                       />
@@ -650,6 +672,7 @@ export default function Onboarding({
                             <Option
                               key={item}
                               i={i}
+                              item={item}
                               active={likes.includes(item)}
                               on={() => {
                                 finish();
@@ -672,32 +695,6 @@ export default function Onboarding({
                             />
                           ))}
                         </View>
-                      )}
-                      {step === 3 && (
-                        <>
-                          <Action
-                            icon={Navigation}
-                            label="Use my current location"
-                            on={async () => {
-                              if (busy) return;
-                              loading(true);
-                              try {
-                                const c = await locate();
-                                if (c)
-                                  change({
-                                    p: { ...manual(), lon: c[0], lat: c[1] },
-                                  });
-                              } finally {
-                                loading(false);
-                              }
-                            }}
-                          />
-                          <LocationPicker
-                            places={places}
-                            pin={(p) => change({ p })}
-                            p={p}
-                          />
-                        </>
                       )}
                       {step === 4 && (
                         <>
@@ -761,18 +758,6 @@ export default function Onboarding({
                           )}
                         </>
                       )}
-                      {single && include && !!p?.name && (
-                        <View
-                          style={{
-                            alignSelf: "center",
-                            alignItems: "center",
-                            gap: 8,
-                          }}
-                        >
-                          <MapPin color={t.link} />
-                          <T muted>{p.name}</T>
-                        </View>
-                      )}
                     </View>
                   </Animated.View>
                 </Animated.ScrollView>
@@ -780,20 +765,17 @@ export default function Onboarding({
                   style={{ paddingHorizontal: 24, paddingVertical: 14, gap: 8 }}
                 >
                   {!!error && <Notice text={error} error />}
-                  {busy ? (
+                  {single && (!last || speaking) ? (
+                    <View style={{ height: 58 }} />
+                  ) : busy ? (
                     <Notice text="One moment…" busy />
                   ) : (
-                    <B
-                      active
-                      on={() =>
-                        proceed(
-                          step === 4 &&
-                            !(p || m.date || m.notes.trim() || m.photos.length),
-                        )
-                      }
-                    >
-                      {cta}
-                    </B>
+                    <GlassButton
+                      key={step}
+                      variant="primary"
+                      label={cta}
+                      on={submit}
+                    />
                   )}
                 </View>
               </View>

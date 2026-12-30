@@ -1,17 +1,11 @@
-import React, { useState } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import {
   View,
-  ScrollView,
-  FlatList,
   Pressable,
   Text,
   StyleSheet,
   useWindowDimensions,
-  Modal,
-  Platform,
 } from "react-native";
-import { Image } from "expo-image";
-import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ArrowLeft,
@@ -22,270 +16,360 @@ import {
   CalendarDays,
   Users,
   Share2,
-  X,
+  Heart,
+  Play,
+  Tag,
+  Smile,
+  Folder,
+  Ticket,
+  LockKeyhole,
   ChevronRight,
-  ChevronLeft,
   type LucideIcon,
 } from "lucide-react-native";
-import { useReducedMotion } from "react-native-reanimated";
-import { Hero, T, useT, photo, B } from "./ui";
+import Animated, {
+  useReducedMotion,
+  useAnimatedScrollHandler,
+  useSharedValue,
+  useAnimatedStyle,
+  FadeIn,
+  FadeOut,
+} from "react-native-reanimated";
+import * as H from "expo-haptics";
+import { T, useT, photo, B, Row } from "./ui";
 import { Action, Sheet, toast } from "./kit";
 import { Atlas, Credit } from "./maps";
 import { Keepsake } from "./portable";
-import { readable } from "./calendar";
-import type { Point, Memory } from "./store";
+import { formatDate } from "./dateSelection";
+import type { Point, Memory, repository } from "./store";
+import { canRelive, detailContent } from "./memoryDetail";
+import { CircleButton, Gallery, Mosaic, DetailViewer } from "./MemoryMedia";
+import { TrailMascot } from "./TrailMascot";
+import { keepsakeFile, Viewer } from "./JournalMedia";
+import type { Keepsake as PrivateItem } from "./journalModel";
 
-function Gallery({
-  photos,
-  index,
-  select,
-  open,
+const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
+function Fact({
+  icon: Icon,
+  value,
+  label,
 }: {
-  photos: string[];
-  index: number;
-  select: (i: number) => void;
-  open?: () => void;
+  icon: LucideIcon;
+  value?: string;
+  label: string;
 }) {
-  const [width, measure] = useState(0);
-  const list = React.useRef<FlatList<string>>(null);
-  const reduce = useReducedMotion();
-  const current = React.useRef(index);
-  React.useEffect(() => {
-    if (width && current.current !== index) {
-      current.current = index;
-      list.current?.scrollToOffset({
-        offset: index * width,
-        animated: !reduce,
-      });
-    }
-  }, [index, width, reduce]);
+  const t = useT();
+  if (!value?.trim()) return null;
   return (
     <View
-      style={{ flex: 1 }}
-      onLayout={(e) => measure(e.nativeEvent.layout.width)}
+      accessible
+      accessibilityLabel={label + ", " + value}
+      style={{ ...row, maxWidth: "100%", gap: 6 }}
     >
-      {width > 0 && (
-        <FlatList
-          key={width}
-          ref={list}
-          horizontal
-          pagingEnabled
-          showsHorizontalScrollIndicator={false}
-          data={photos}
-          keyExtractor={(id) => id}
-          initialScrollIndex={index}
-          initialNumToRender={2}
-          windowSize={3}
-          getItemLayout={(_, i) => ({
-            index: i,
-            length: width,
-            offset: i * width,
-          })}
-          onMomentumScrollEnd={(e) => {
-            const i = Math.max(
-              0,
-              Math.min(
-                photos.length - 1,
-                Math.round(e.nativeEvent.contentOffset.x / width),
-              ),
-            );
-            current.current = i;
-            select(i);
-          }}
-          renderItem={({ item, index: i }) => (
-            <Pressable
-              style={{ width, height: "100%" }}
-              accessibilityRole={open ? "imagebutton" : "image"}
-              accessibilityLabel={"Photo " + (i + 1) + " of " + photos.length}
-              onPress={
-                open
-                  ? () => {
-                      select(i);
-                      open();
-                    }
-                  : undefined
-              }
-            >
-              <Image
-                source={photo(item).uri}
-                recyclingKey={item}
-                style={StyleSheet.absoluteFill}
-                contentFit={open ? "cover" : "contain"}
-              />
-            </Pressable>
-          )}
-        />
-      )}
-      {open && photos.length > 1 && (
-        <View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            bottom: 14,
-            right: 14,
-            backgroundColor: "#0009",
-            borderRadius: 18,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 12,
-              fontWeight: "600",
-              color: "white",
-              fontVariant: ["tabular-nums"],
-            }}
-          >
-            {index + 1} / {photos.length}
-          </Text>
-        </View>
-      )}
+      <Icon color={t.link} size={16} strokeWidth={1.8} />
+      <Text
+        style={{ fontSize: 14, lineHeight: 21, color: t.sub, flexShrink: 1 }}
+      >
+        {value}
+      </Text>
     </View>
   );
 }
-function Overlay({
-  icon: Icon,
-  label,
-  on,
-  filled = false,
-}: {
-  icon: LucideIcon;
-  label: string;
-  on: () => void;
-  filled?: boolean;
-}) {
+function Heading({ label }: { label: string }) {
+  const t = useT();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      hitSlop={6}
-      onPress={on}
-      style={({ pressed }) => ({
-        width: 36,
-        height: 36,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: 24,
-        overflow: "hidden",
-        backgroundColor: pressed ? "#1119" : "#12192260",
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: "#FFFFFF70",
-      })}
+    <Text
+      accessibilityRole="header"
+      style={{
+        fontSize: 19,
+        fontWeight: "700",
+        color: t.ink,
+        letterSpacing: -0.35,
+      }}
     >
-      {Platform.OS === "ios" && (
-        <BlurView style={StyleSheet.absoluteFill} intensity={40} tint="dark" />
-      )}
-      <Icon color="white" fill={filled ? "white" : "none"} size={17} />
-    </Pressable>
+      {label}
+    </Text>
   );
 }
+
+function PrivatePapers({ items }: { items: PrivateItem[] }) {
+  const t = useT(),
+    [uri, show] = useState("");
+  return (
+    <View style={{ gap: 12 }}>
+      <View style={{ ...row, justifyContent: "space-between" }}>
+        <Heading label="Keepsakes" />
+        <Fact icon={LockKeyhole} label="Visibility" value="Private" />
+      </View>
+      {items.map((item, i) => {
+        const caption = item.caption.trim() || "Keepsake " + (i + 1);
+        return (
+          <Pressable
+            key={item.id}
+            accessibilityLabel={"Open private keepsake " + (i + 1)}
+            accessibilityRole="button"
+            onPress={() => {
+              const file = keepsakeFile(item.id);
+              if (file.exists) show(file.uri);
+              else
+                toast("This keepsake isn’t available on this device.", "error");
+            }}
+            style={({ pressed }) => ({
+              ...row,
+              gap: 14,
+              backgroundColor: t.dark ? "#262626" : "#FFFCF5",
+              borderRadius: 13,
+              padding: 16,
+              boxShadow: "0 2px 8px #14223C14",
+              opacity: pressed ? 0.65 : 1,
+            })}
+          >
+            <Ticket size={26} color={t.link} />
+            <View style={{ width: 1, height: 36, backgroundColor: t.line }} />
+            <Text
+              numberOfLines={3}
+              style={{ color: t.ink, fontSize: 16, flex: 1, fontWeight: "500" }}
+            >
+              {caption}
+            </Text>
+            <ChevronRight color={t.sub} size={18} />
+          </Pressable>
+        );
+      })}
+      {!!uri && <Viewer uri={uri} close={() => show("")} />}
+    </View>
+  );
+}
+
 type Props = {
   m: Memory;
   p?: Point;
-  title: string;
   history: Memory[];
   open: (id: string) => void;
-  edit: () => void;
   more: () => void;
   bookmark: (p: Point) => void;
   visit: () => void;
+  repo: ReturnType<typeof repository>;
+  collections: { name: string; id: string }[];
+  onFavorite: () => void;
+  onMap: (p: Point) => void;
 };
 export function MemoryScreen({
   m,
   p,
-  title,
   history,
   open,
-  edit,
   more,
   bookmark,
   visit,
+  repo,
+  collections,
+  onFavorite,
+  onMap,
 }: Props) {
   const t = useT(),
     safe = useSafeAreaInsets(),
-    { width, height } = useWindowDimensions();
-  const photos = React.useMemo(
-    () => m.photos.filter((id) => photo(id).exists),
+    { width, height } = useWindowDimensions(),
+    reduce = useReducedMotion();
+  const { date, title, facts, excluded } = detailContent(m, p);
+  const albums = collections
+    .filter((c) => m.albums.includes(c.id))
+    .map((c) => c.name);
+  const [failed, skip] = useState<string[]>([]);
+  const existing = useMemo(
+    () => m.photos.filter((k) => photo(k).exists),
     [m.photos],
   );
+  const photos = useMemo(
+    () => existing.filter((k) => !failed.includes(k)),
+    [existing, failed],
+  );
+  const [items] = useState<PrivateItem[]>(() =>
+    JSON.parse(repo.get("keepsakes." + m.id) || "[]"),
+  );
+  const [liked, like] = useState<boolean>(() =>
+    JSON.parse(repo.get("library.likes") || "[]").includes(m.id),
+  );
+  const [archived] = useState<boolean>(() =>
+    JSON.parse(repo.get("library.archive") || "[]").includes(m.id),
+  );
   const [page, select] = useState(0),
-    [full, zoom] = useState(false),
-    [expanded, expand] = useState(false),
-    [showPeople, togglePeople] = useState(false),
-    [share, preview] = useState(false);
-  const index = Math.min(page, Math.max(0, photos.length - 1));
-  const strip = React.useRef<React.ElementRef<typeof ScrollView>>(null);
-  const [stripWidth, measureStrip] = useState(0);
-  const reduce = useReducedMotion();
-  React.useEffect(() => {
-    if (!stripWidth) return;
-    const center = index * 60 + 26;
-    const limit = photos.length * 60 - 8 - stripWidth;
-    strip.current?.scrollTo({
-      x: Math.max(0, Math.min(limit, center - stripWidth / 2)),
-      animated: !reduce,
-    });
-  }, [index, stripWidth, photos.length, reduce]);
-  const selected = photos[index],
-    accent = t.link;
-  const location = p
-    ? [p.name === title ? "" : p.name, p.city || p.address]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
-  const people = m.companions
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const date = [m.date, m.end].filter(Boolean).map(readable).join(" – ");
+    [viewer, show] = useState<"full" | "relive">(),
+    [share, preview] = useState(false),
+    [reaction, react] = useState(false),
+    [all, expand] = useState(false);
+  const index = Math.min(page, Math.max(0, photos.length - 1)),
+    hasMedia = photos.length > 0;
+  const relive = canRelive(photos, excluded, archived);
+  const media = {
+    photos,
+    index,
+    select,
+    missing: (id: string) =>
+      skip((prev) => (prev.includes(id) ? prev : [...prev, id])),
+  };
+  const backgroundColor = t.paper.slice(0, 7);
+  const hero = Math.max(220, Math.min(height * 0.54, width * 1.24, 640));
+  const bar = 62;
+  const scroll = useSharedValue(0);
+  const handler = useAnimatedScrollHandler((event) => {
+    scroll.value = event.contentOffset.y;
+  });
+  const header = useAnimatedStyle(() => ({
+    opacity: !hasMedia
+      ? 1
+      : Math.max(0, Math.min(1, (scroll.value - hero + bar + 30) / 30)),
+  }));
+  useEffect(() => {
+    if (!reaction) return;
+    const timer = setTimeout(() => react(false), 1300);
+    return () => clearTimeout(timer);
+  }, [reaction]);
+  function favorite() {
+    try {
+      const ids = new Set<string>(
+        JSON.parse(repo.get("library.likes") || "[]"),
+      );
+      const next = !ids.has(m.id);
+      if (next) ids.add(m.id);
+      else ids.delete(m.id);
+      repo.set("library.likes", JSON.stringify([...ids]));
+      like(next);
+      react(next && m.notes.length < 420);
+      onFavorite();
+      H.selectionAsync().catch(() => {});
+    } catch {
+      toast("Could not update favorites. Please try again.", "error");
+    }
+  }
+  const showFull = () => show("full");
+  const address = p?.address || p?.city;
+  const when = [date === title ? "" : date, m.details.Time]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: safe.top }}>
-      <ScrollView
-        contentContainerStyle={{
-          width: "100%",
-          maxWidth: 680,
-          alignSelf: "center",
-          paddingHorizontal: 10,
-          paddingTop: 8,
-          paddingBottom: 30,
-        }}
+    <View style={{ flex: 1, backgroundColor, paddingTop: safe.top }}>
+      <Animated.ScrollView
+        onScroll={handler}
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: safe.bottom + 38 }}
       >
+        {hasMedia ? (
+          <View style={{ height: hero, backgroundColor: t.wash }}>
+            <Gallery {...media} open={showFull} />
+          </View>
+        ) : (
+          <View style={{ height: bar }} />
+        )}
         <View
           style={{
-            height: Math.min(510, width * 1.14, height * 0.5),
-            borderRadius: 18,
-            overflow: "hidden",
-            backgroundColor: t.wash,
+            width: "100%",
+            maxWidth: 720,
+            alignSelf: "center",
+            paddingTop: hasMedia ? 21 : 12,
+            paddingHorizontal: Math.max(
+              width < 360 ? 17 : 22,
+              safe.left + 12,
+              safe.right + 12,
+            ),
+            gap: 24,
           }}
         >
-          {selected ? (
-            <Gallery
-              photos={photos}
-              index={index}
-              select={select}
-              open={() => zoom(true)}
-            />
-          ) : (
-            <View style={StyleSheet.absoluteFill}>
-              <Hero m={m} caption="" large artwork />
+          <View style={{ gap: 12 }}>
+            <Text
+              accessibilityRole="header"
+              selectable
+              style={{
+                color: t.ink,
+                fontSize: width < 360 ? 27 : 31,
+                fontWeight: "700",
+                letterSpacing: -0.85,
+              }}
+            >
+              {title}
+            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                columnGap: 16,
+                rowGap: 7,
+              }}
+            >
+              <Fact icon={CalendarDays} value={when} label="Date" />
+              <Fact
+                icon={MapPin}
+                value={p?.name === title ? undefined : p?.name}
+                label="Place"
+              />
+              <Fact
+                icon={Tag}
+                value={
+                  m.category === title || m.category === "Place"
+                    ? undefined
+                    : m.category
+                }
+                label="Category"
+              />
+              <Fact icon={Smile} value={m.details.Mood} label="Mood" />
+              <Fact
+                icon={Star}
+                value={m.rating ? m.rating + " / 5" : undefined}
+                label="Rating"
+              />
+              <Fact icon={Users} value={m.companions} label="People" />
             </View>
+            {photos.length < m.photos.length && (
+              <T muted size={13}>
+                Some photos aren’t available on this device.
+              </T>
+            )}
+            {relive && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Relive this memory"
+                onPress={() => show("relive")}
+                style={({ pressed }) => ({
+                  ...row,
+                  paddingHorizontal: 22,
+                  backgroundColor: "#2162CE",
+                  borderRadius: 24,
+                  minHeight: 46,
+                  alignSelf: "flex-start",
+                  opacity: pressed ? 0.8 : 1,
+                })}
+              >
+                <Play fill="white" size={16} color="white" />
+                <Text
+                  style={{ fontWeight: "700", color: "white", fontSize: 16 }}
+                >
+                  Relive
+                </Text>
+              </Pressable>
+            )}
+          </View>
+          {!!m.notes.trim() && (
+            <Text
+              selectable
+              style={{ fontSize: 17, lineHeight: 28, color: t.ink }}
+            >
+              {m.notes}
+            </Text>
           )}
-          <View
-            pointerEvents="box-none"
-            style={{
-              position: "absolute",
-              top: 16,
-              left: 16,
-              right: 16,
-              flexDirection: "row",
-              justifyContent: "space-between",
-            }}
-          >
-            <Overlay icon={ArrowLeft} label="Back" on={() => open("")} />
-            <View style={{ flexDirection: "row", gap: 12 }}>
-              {p && (
-                <Overlay
+          {photos.length > 1 && <Mosaic {...media} open={showFull} />}
+          {!!items.length && <PrivatePapers items={items} />}
+          {p && (
+            <View style={{ gap: 10 }}>
+              <View style={row}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Heading label={p.name} />
+                  {!!address && address !== p.name && (
+                    <T size={14} muted>
+                      {address}
+                    </T>
+                  )}
+                </View>
+                <CircleButton
                   icon={Bookmark}
                   label={p.saved ? "Remove place bookmark" : "Bookmark place"}
                   filled={!!p.saved}
@@ -294,268 +378,132 @@ export function MemoryScreen({
                     toast(p.saved ? "Bookmark removed" : "Place saved");
                   }}
                 />
-              )}
-              <Overlay icon={Ellipsis} label="Memory actions" on={more} />
-            </View>
-          </View>
-        </View>
-        <View
-          style={{
-            paddingHorizontal: width < 360 ? 10 : 17,
-            paddingTop: 19,
-            gap: 15,
-          }}
-        >
-          {photos.length > 1 && (
-            <ScrollView
-              ref={strip}
-              onLayout={(e) => measureStrip(e.nativeEvent.layout.width)}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 }}
-            >
-              {photos.map((id, i) => (
-                <Pressable
-                  key={id}
-                  onPress={() => select(i)}
-                  accessibilityRole="button"
-                  accessibilityLabel={"Show photo " + (i + 1)}
-                  accessibilityState={{ selected: index === i }}
-                  style={{
-                    width: 52,
-                    height: 52,
-                    borderRadius: 11,
-                    borderWidth: 2,
-                    borderColor: index === i ? accent : "transparent",
-                    padding: 2,
-                  }}
-                >
-                  <Image
-                    style={{
-                      flex: 1,
-                      borderRadius: 7,
-                      opacity: index === i ? 1 : 0.74,
-                    }}
-                    source={photo(id).uri}
-                  />
-                </Pressable>
-              ))}
-            </ScrollView>
-          )}
-          <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
-            <View style={{ flex: 1 }}>
-              <T size={22}>{title}</T>
-            </View>
-            {!!m.rating && (
-              <View style={row}>
-                <Star color="#EAB419" fill="#EAB419" size={18} />
-                <T>{m.rating}</T>
               </View>
-            )}
-          </View>
-          <View style={row}>
-            <View style={{ flex: 1, gap: 5 }}>
-              {!!location && (
-                <View style={row}>
-                  <MapPin size={16} color={accent} />
-                  <Text style={{ color: t.sub, flex: 1, fontSize: 14 }}>
-                    {location}
-                  </Text>
-                </View>
-              )}
-              <View style={row}>
-                <CalendarDays color={accent} size={16} />
-                <View style={{ flex: 1 }}>
-                  <T muted size={14}>
-                    {[date, m.category === title ? "" : m.category]
-                      .filter(Boolean)
-                      .join(" · ") || "Date unknown"}
-                  </T>
-                </View>
-              </View>
-            </View>
-            {!!people.length && (
-              <Pressable
-                accessibilityLabel={"With " + m.companions}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: showPeople }}
-                onPress={() => togglePeople(!showPeople)}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  minHeight: 44,
-                  paddingLeft: 8,
-                }}
-              >
-                {people.slice(0, 4).map((name, i) => (
-                  <View
-                    key={i}
-                    style={{
-                      width: 33,
-                      height: 33,
-                      borderRadius: 17,
-                      marginLeft: -7,
-                      borderWidth: 2,
-                      borderColor: t.bg,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: t.accent,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        color: "white",
-                        fontWeight: "600",
-                      }}
-                    >
-                      {i === 3 && people.length > 4
-                        ? "+" + (people.length - 3)
-                        : name.charAt(0).toUpperCase()}
-                    </Text>
+              {p.lat != null && p.lon != null && (
+                <>
+                  <View pointerEvents="none">
+                    <Atlas preview points={[p]} memories={[m]} />
                   </View>
-                ))}
-              </Pressable>
-            )}
-          </View>
-          {showPeople && !!people.length && (
-            <View style={row}>
-              <Users size={17} color={accent} />
-              <View style={{ flex: 1 }}>
-                <T muted>{m.companions}</T>
-              </View>
-            </View>
-          )}
-          {!!m.notes && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: t.sub, fontSize: 15, lineHeight: 23 }}>
-                {expanded || m.notes.length <= 140
-                  ? m.notes
-                  : m.notes.slice(0, 140).trimEnd() + "…"}
-              </Text>
-              {m.notes.length > 140 && (
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={9}
-                  onPress={() => expand(!expanded)}
-                >
-                  <Text
-                    style={{ color: accent, fontWeight: "600", fontSize: 15 }}
-                  >
-                    {expanded ? "Show less" : "Read more"}
-                  </Text>
-                </Pressable>
+                  <Row>
+                    <B on={() => onMap(p)}>View on map</B>
+                    <B on={visit}>Add another visit</B>
+                  </Row>
+                </>
               )}
+              {p.lat == null && <B on={visit}>Add another visit</B>}
+              {p.source === "geoapify" && <Credit />}
             </View>
           )}
-          {photos.length < m.photos.length && (
-            <T muted>Some photos are unavailable on this device.</T>
+          {(facts.length > 0 || albums.length > 0) && (
+            <View style={{ gap: 12 }}>
+              <Heading label="Details" />
+              <Fact
+                icon={Folder}
+                value={albums.join(" · ")}
+                label="Collections"
+              />
+              {facts.map(([k, v]) => (
+                <View key={k} style={{ gap: 4 }}>
+                  <T muted size={13}>
+                    {k}
+                  </T>
+                  <Text
+                    selectable
+                    style={{ color: t.ink, fontSize: 16, lineHeight: 24 }}
+                  >
+                    {v}
+                  </Text>
+                </View>
+              ))}
+            </View>
           )}
-          {Object.entries(m.details)
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <View key={k} style={{ gap: 4 }}>
-                <T muted size={13}>
-                  {k}
-                </T>
-                <T>{v}</T>
-              </View>
-            ))}
-          {p && p.lon !== null && <Atlas memories={[m]} points={[p]} />}
-          {p && (
-            <View>
-              {p.source === "geoapify" && <Credit />}
-              {history.length > 0 && <T size={19}>Other visits</T>}
-              {history.map((v) => (
+          {!!history.length && (
+            <View style={{ gap: 4 }}>
+              <Heading label="More from this place" />
+              {history.slice(0, all ? undefined : 3).map((v) => (
                 <Action
                   key={v.id}
                   icon={CalendarDays}
                   label={v.title || v.category}
-                  detail={readable(v.date) || "Undated"}
+                  detail={formatDate(v.date, true)}
                   on={() => open(v.id)}
                 />
               ))}
-              <Action
-                icon={MapPin}
-                on={visit}
-                label={"Add another visit to " + p.name}
-              />
+              {history.length > 3 && (
+                <B on={() => expand(!all)}>
+                  {all ? "Show less" : "Show all " + history.length}
+                </B>
+              )}
             </View>
           )}
+          <View
+            style={{
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderColor: t.line,
+              paddingTop: 8,
+            }}
+          >
+            <Action
+              icon={Share2}
+              label="Share memory card"
+              on={() => preview(true)}
+            />
+          </View>
         </View>
-      </ScrollView>
+      </Animated.ScrollView>
       <View
+        pointerEvents="box-none"
         style={{
-          paddingHorizontal: 22,
-          paddingTop: 12,
-          paddingBottom: Math.max(12, safe.bottom),
-          backgroundColor: t.paper,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 18,
+          position: "absolute",
+          left: 0,
+          right: 0,
+          top: safe.top + 8,
+          paddingBottom: 10,
+          paddingLeft: safe.left + 16,
+          paddingRight: safe.right + 16,
+          ...row,
         }}
       >
-        <B on={edit}>Edit</B>
-        <Pressable
-          accessibilityRole="button"
-          hitSlop={2}
-          onPress={() => preview(true)}
-          style={({ pressed }) => ({
-            flex: 1,
-            minHeight: 44,
-            backgroundColor: t.accent,
-            borderRadius: 28,
-            opacity: pressed ? 0.8 : 1,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-          })}
-        >
-          <Share2 size={17} color="white" />
-          <T white size={15}>
-            Share keepsake
-          </T>
-        </Pressable>
+        <Animated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, { backgroundColor }, header]}
+        />
+        <CircleButton icon={ArrowLeft} label="Back" on={() => open("")} />
+        <View style={{ flex: 1 }} />
+        {reaction && !viewer && (
+          <Animated.View
+            entering={reduce ? undefined : FadeIn}
+            exiting={reduce ? undefined : FadeOut}
+          >
+            <TrailMascot interactive={false} size={38} expression="happy" />
+          </Animated.View>
+        )}
+        <CircleButton
+          icon={Heart}
+          filled={liked}
+          label={liked ? "Remove from favorites" : "Favorite memory"}
+          on={favorite}
+        />
+        <CircleButton icon={Ellipsis} label="Memory actions" on={more} />
       </View>
       {share && (
-        <Sheet title="Share keepsake" close={() => preview(false)}>
+        <Sheet
+          title="Share memory card"
+          close={() => preview(false)}
+          flushBottom
+        >
           <Keepsake m={m} place={p} />
         </Sheet>
       )}
-      {full && selected && (
-        <Modal visible onRequestClose={() => zoom(false)}>
-          <View
-            style={{
-              flex: 1,
-              backgroundColor: "black",
-              paddingTop: safe.top + 12,
-              paddingBottom: safe.bottom + 12,
-            }}
-          >
-            <View style={{ alignSelf: "flex-end", marginRight: 16 }}>
-              <Overlay icon={X} on={() => zoom(false)} label="Close photo" />
-            </View>
-            <Gallery photos={photos} index={index} select={select} />
-            <View style={[row, { justifyContent: "space-evenly" }]}>
-              <Overlay
-                icon={ChevronLeft}
-                label="Previous photo"
-                on={() => select((index + photos.length - 1) % photos.length)}
-              />
-              <T white>
-                {index + 1} / {photos.length}
-              </T>
-              <Overlay
-                icon={ChevronRight}
-                label="Next photo"
-                on={() => select((index + 1) % photos.length)}
-              />
-            </View>
-          </View>
-        </Modal>
+      {viewer && hasMedia && (
+        <DetailViewer
+          {...media}
+          title={title}
+          date={date}
+          relive={viewer === "relive" && relive}
+          close={() => show(undefined)}
+        />
       )}
     </View>
   );
 }
-const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;

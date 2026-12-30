@@ -213,6 +213,14 @@ export function repository(db: SQLiteDatabase) {
   }
   return {
     read,
+    keepsakeIds: () =>
+      db
+        .getAllSync<{ value: string }>(
+          "SELECT value FROM settings WHERE key LIKE 'keepsakes.%'",
+        )
+        .flatMap(({ value }) =>
+          (JSON.parse(value) as { id: string }[]).map((item) => item.id),
+        ),
     completeJourney: (
       name: string,
       likes: string[],
@@ -236,6 +244,17 @@ export function repository(db: SQLiteDatabase) {
     bookmark: (p: Point, saved: boolean) =>
       db.withTransactionSync(() => {
         place(p);
+        const times: Record<string, number> = JSON.parse(
+          db.getFirstSync<{ value: string }>(
+            "SELECT value FROM settings WHERE key='map.savedAt'",
+          )?.value || "{}",
+        );
+        if (saved) times[p.id] = Date.now();
+        else delete times[p.id];
+        db.runSync(
+          "INSERT OR REPLACE INTO settings VALUES('map.savedAt',?)",
+          JSON.stringify(times),
+        );
         db.runSync("UPDATE places SET saved=? WHERE id=?", saved ? 1 : 0, p.id);
         db.runSync(
           "DELETE FROM places WHERE id=? AND saved=0 AND NOT EXISTS(SELECT 1 FROM experiences WHERE place=places.id)",
@@ -275,10 +294,17 @@ export function repository(db: SQLiteDatabase) {
     stash: (s: string) =>
       db.runSync("INSERT OR REPLACE INTO drafts VALUES('current',?)", s),
     clear: () => db.runSync("DELETE FROM drafts"),
-    save: (v: Memory, p?: Point, preserveDraft = false) =>
+    save: (
+      v: Memory,
+      p?: Point,
+      preserveDraft = false,
+      metadata: Record<string, string> = {},
+    ) =>
       db.withTransactionSync(() => {
         if (p) place(p);
         write(v);
+        for (const [key, value] of Object.entries(metadata))
+          db.runSync("INSERT OR REPLACE INTO settings VALUES(?,?)", key, value);
         if (!preserveDraft) db.runSync("DELETE FROM drafts");
         db.runSync(
           "DELETE FROM places WHERE saved=0 AND NOT EXISTS(SELECT 1 FROM experiences WHERE place=places.id)",
@@ -286,6 +312,7 @@ export function repository(db: SQLiteDatabase) {
       }),
     remove: (key: string) =>
       db.withTransactionSync(() => {
+        db.runSync("DELETE FROM settings WHERE key=?", "keepsakes." + key);
         db.runSync("DELETE FROM experiences WHERE id=?", key);
         db.runSync(
           "DELETE FROM places WHERE saved=0 AND NOT EXISTS(SELECT 1 FROM experiences WHERE place=places.id)",
